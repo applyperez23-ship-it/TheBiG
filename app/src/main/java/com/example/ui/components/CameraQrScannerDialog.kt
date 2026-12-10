@@ -5,8 +5,11 @@ import android.content.Context
 import android.content.pm.PackageManager
 import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
+import android.net.Uri
 import android.view.ViewGroup
+import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.camera.core.CameraSelector
 import androidx.camera.core.ImageAnalysis
@@ -23,6 +26,7 @@ import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -38,6 +42,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.CameraAlt
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.PhotoLibrary
 import androidx.compose.material.icons.filled.QrCodeScanner
 import androidx.compose.material.icons.filled.Wifi
 import androidx.compose.material.icons.filled.WifiOff
@@ -56,6 +61,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -64,6 +70,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalLifecycleOwner
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
@@ -72,16 +79,21 @@ import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.core.content.ContextCompat
+import com.example.util.ImageEnhancer
 import com.google.zxing.BarcodeFormat
 import com.google.zxing.BinaryBitmap
 import com.google.zxing.DecodeHintType
 import com.google.zxing.MultiFormatReader
 import com.google.zxing.PlanarYUVLuminanceSource
+import com.google.zxing.RGBLuminanceSource
 import com.google.zxing.common.HybridBinarizer
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.util.concurrent.Executors
 
 /**
- * Native CameraX Live QR Code Scanner Modal with Reticle Overlay & Network Status
+ * Native CameraX Live QR Code Scanner Modal with fast ROI decoding and Gallery image QR reader.
  */
 @Composable
 fun CameraQrScannerDialog(
@@ -90,6 +102,7 @@ fun CameraQrScannerDialog(
 ) {
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
+    val scope = rememberCoroutineScope()
 
     var hasCameraPermission by remember {
         mutableStateOf(
@@ -104,6 +117,21 @@ fun CameraQrScannerDialog(
         contract = ActivityResultContracts.RequestPermission()
     ) { isGranted ->
         hasCameraPermission = isGranted
+    }
+
+    val galleryQrLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.PickVisualMedia()
+    ) { uri: Uri? ->
+        if (uri != null) {
+            scope.launch {
+                val decodedText = decodeQrFromGalleryUri(context, uri)
+                if (decodedText != null) {
+                    onQrScanned(decodedText)
+                } else {
+                    Toast.makeText(context, "No se detectó ningún código QR válido en la imagen.", Toast.LENGTH_LONG).show()
+                }
+            }
+        }
     }
 
     LaunchedEffect(Unit) {
@@ -132,12 +160,8 @@ fun CameraQrScannerDialog(
                     CameraPreviewView(
                         context = context,
                         lifecycleOwner = lifecycleOwner,
-                        onQrScanned = { scannedCode ->
-                            onQrScanned(scannedCode)
-                        }
+                        onQrScanned = onQrScanned
                     )
-
-                    // Reticle overlay
                     QrScannerReticleOverlay()
                 } else {
                     Column(
@@ -145,7 +169,7 @@ fun CameraQrScannerDialog(
                             .fillMaxSize()
                             .padding(24.dp),
                         horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = androidx.compose.foundation.layout.Arrangement.Center
+                        verticalArrangement = Arrangement.Center
                     ) {
                         Icon(
                             imageVector = Icons.Default.CameraAlt,
@@ -162,17 +186,15 @@ fun CameraQrScannerDialog(
                         )
                         Spacer(modifier = Modifier.height(8.dp))
                         Text(
-                            text = "Para escanear códigos QR de respaldo o equipos de TheBiG se requiere acceso a la cámara nativa del dispositivo.",
+                            text = "Concede acceso a la cámara o selecciona una imagen con el código QR desde tu galería.",
                             fontSize = 14.sp,
                             textAlign = TextAlign.Center,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
-                        Spacer(modifier = Modifier.height(24.dp))
+                        Spacer(modifier = Modifier.height(20.dp))
                         Button(
                             onClick = { permissionLauncher.launch(Manifest.permission.CAMERA) },
-                            colors = ButtonDefaults.buttonColors(
-                                containerColor = MaterialTheme.colorScheme.primary
-                            )
+                            colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.primary)
                         ) {
                             Text("Otorgar Permiso de Cámara")
                         }
@@ -225,49 +247,92 @@ fun CameraQrScannerDialog(
                     }
                 }
 
-                // Bottom Connectivity & Offline Instructions Bar
-                Card(
+                // Bottom Controls: Gallery QR Scan Button + Status Bar
+                Column(
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(16.dp)
                         .align(Alignment.BottomCenter),
-                    shape = RoundedCornerShape(20.dp),
-                    colors = CardDefaults.cardColors(
-                        containerColor = if (isOnline) Color(0xFF0F172A).copy(alpha = 0.9f)
-                        else Color(0xFF78350F).copy(alpha = 0.92f)
-                    )
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally
                 ) {
-                    Row(
+                    Button(
+                        onClick = {
+                            galleryQrLauncher.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+                        },
+                        colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF10B981)),
+                        shape = RoundedCornerShape(14.dp),
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(14.dp),
-                        verticalAlignment = Alignment.CenterVertically
+                            .height(48.dp)
+                            .testTag("qr_from_gallery_button")
                     ) {
-                        Icon(
-                            imageVector = if (isOnline) Icons.Default.Wifi else Icons.Default.WifiOff,
-                            contentDescription = null,
-                            tint = if (isOnline) Color(0xFF10B981) else Color(0xFFF59E0B),
-                            modifier = Modifier.size(24.dp)
+                        Icon(Icons.Default.PhotoLibrary, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text("Escanear QR desde Galería", fontWeight = FontWeight.Bold, fontSize = 13.sp)
+                    }
+
+                    Card(
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(18.dp),
+                        colors = CardDefaults.cardColors(
+                            containerColor = if (isOnline) Color(0xFF0F172A).copy(alpha = 0.9f)
+                            else Color(0xFF78350F).copy(alpha = 0.92f)
                         )
-                        Spacer(modifier = Modifier.width(12.dp))
-                        Column {
-                            Text(
-                                text = if (isOnline) "Conexión Activa" else "Modo Fuera de Línea",
-                                fontWeight = FontWeight.Bold,
-                                color = Color.White,
-                                fontSize = 14.sp
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(12.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Icon(
+                                imageVector = if (isOnline) Icons.Default.Wifi else Icons.Default.WifiOff,
+                                contentDescription = null,
+                                tint = if (isOnline) Color(0xFF10B981) else Color(0xFFF59E0B),
+                                modifier = Modifier.size(22.dp)
                             )
-                            Text(
-                                text = if (isOnline) "Apunte al código QR. El procesamiento es inmediato."
-                                else "El escáner de respaldos .tb funciona 100% offline sin necesidad de internet.",
-                                color = Color.White.copy(alpha = 0.85f),
-                                fontSize = 12.sp
-                            )
+                            Spacer(modifier = Modifier.width(12.dp))
+                            Column {
+                                Text(
+                                    text = if (isOnline) "Escaneo Instantáneo" else "Modo Fuera de Línea",
+                                    fontWeight = FontWeight.Bold,
+                                    color = Color.White,
+                                    fontSize = 13.sp
+                                )
+                                Text(
+                                    text = "Apunte al código QR o cárguelo desde una imagen guardada.",
+                                    color = Color.White.copy(alpha = 0.85f),
+                                    fontSize = 11.sp
+                                )
+                            }
                         }
                     }
                 }
             }
         }
+    }
+}
+
+private suspend fun decodeQrFromGalleryUri(context: Context, uri: Uri): String? = withContext(Dispatchers.IO) {
+    try {
+        val bitmap = ImageEnhancer.decodeSampledBitmapWithExif(context, uri, maxDim = 960) ?: return@withContext null
+        val intArray = IntArray(bitmap.width * bitmap.height)
+        bitmap.getPixels(intArray, 0, bitmap.width, 0, 0, bitmap.width, bitmap.height)
+        val source = RGBLuminanceSource(bitmap.width, bitmap.height, intArray)
+        val binaryBitmap = BinaryBitmap(HybridBinarizer(source))
+        val reader = MultiFormatReader().apply {
+            setHints(
+                mapOf(
+                    DecodeHintType.POSSIBLE_FORMATS to listOf(BarcodeFormat.QR_CODE),
+                    DecodeHintType.TRY_HARDER to true
+                )
+            )
+        }
+        val result = reader.decode(binaryBitmap)
+        result?.text
+    } catch (_: Exception) {
+        null
     }
 }
 
@@ -305,18 +370,20 @@ private fun CameraPreviewView(
                 }
 
                 val imageAnalysis = ImageAnalysis.Builder()
+                    .setTargetResolution(android.util.Size(720, 720))
                     .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
                     .build()
 
                 imageAnalysis.setAnalyzer(cameraExecutor, QrCodeAnalyzer { result ->
                     if (!hasScanned) {
                         hasScanned = true
-                        onQrScanned(result)
+                        ContextCompat.getMainExecutor(context).execute {
+                            onQrScanned(result)
+                        }
                     }
                 })
 
                 val cameraSelector = CameraSelector.DEFAULT_BACK_CAMERA
-
                 try {
                     cameraProvider.unbindAll()
                     cameraProvider.bindToLifecycle(
@@ -338,12 +405,12 @@ private class QrCodeAnalyzer(
     private val onQrScanned: (String) -> Unit
 ) : ImageAnalysis.Analyzer {
     private val reader = MultiFormatReader().apply {
-        val map = mapOf(
-            DecodeHintType.POSSIBLE_FORMATS to listOf(
-                BarcodeFormat.QR_CODE
+        setHints(
+            mapOf(
+                DecodeHintType.POSSIBLE_FORMATS to listOf(BarcodeFormat.QR_CODE),
+                DecodeHintType.TRY_HARDER to true
             )
         )
-        setHints(map)
     }
 
     @androidx.annotation.OptIn(androidx.camera.core.ExperimentalGetImage::class)
@@ -353,22 +420,38 @@ private class QrCodeAnalyzer(
             val planes = mediaImage.planes
             if (planes.isNotEmpty()) {
                 val buffer = planes[0].buffer
-                val data = ByteArray(buffer.remaining())
-                buffer.get(data)
+                val rowStride = planes[0].rowStride
                 val width = imageProxy.width
                 val height = imageProxy.height
+                val data = ByteArray(buffer.remaining())
+                buffer.get(data)
+
+                // Crop to central 75% square for faster, cleaner QR detection
+                val cropSize = (minOf(width, height) * 0.78f).toInt().coerceAtLeast(128)
+                val cropLeft = ((width - cropSize) / 2).coerceAtLeast(0)
+                val cropTop = ((height - cropSize) / 2).coerceAtLeast(0)
 
                 try {
                     val source = PlanarYUVLuminanceSource(
-                        data, width, height, 0, 0, width, height, false
+                        data, rowStride, height, cropLeft, cropTop, cropSize, cropSize, false
                     )
                     val binaryBitmap = BinaryBitmap(HybridBinarizer(source))
-                    val result = reader.decode(binaryBitmap)
+                    val result = reader.decodeWithState(binaryBitmap)
                     result?.text?.let { text ->
                         onQrScanned(text)
                     }
                 } catch (_: Exception) {
-                    // QR not found in this frame
+                    // Fallback full-frame attempt if centered crop misses edge codes
+                    try {
+                        val fullSource = PlanarYUVLuminanceSource(
+                            data, rowStride, height, 0, 0, width, height, false
+                        )
+                        val result = reader.decodeWithState(BinaryBitmap(HybridBinarizer(fullSource)))
+                        result?.text?.let { text -> onQrScanned(text) }
+                    } catch (_: Exception) {
+                    }
+                } finally {
+                    reader.reset()
                 }
             }
         }
@@ -395,7 +478,7 @@ private fun QrScannerReticleOverlay() {
     ) {
         Box(
             modifier = Modifier
-                .size(260.dp)
+                .size(250.dp)
                 .clip(RoundedCornerShape(24.dp))
                 .border(3.dp, Color(0xFF10B981), RoundedCornerShape(24.dp))
         ) {
@@ -418,3 +501,4 @@ private fun checkIsOnline(context: Context): Boolean {
     val capabilities = connectivityManager.getNetworkCapabilities(network) ?: return false
     return capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
 }
+

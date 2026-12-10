@@ -49,6 +49,7 @@ data class Tournament(
     val financialModel: String = "BY_TEAM", // BY_TEAM or BY_PLAYER
     val whatsappGroupUrl: String? = null,
     val isHomeAwayEnabled: Boolean = false,
+    val regularRounds: Int = 3,
     val createdAt: Long = System.currentTimeMillis()
 ) {
     val feePerPlayer: Double

@@ -13,13 +13,18 @@ data class TeamStanding(
     val gf: Int = 0,
     val gc: Int = 0,
     val dg: Int = 0,
-    val pts: Int = 0
+    val pts: Int = 0,
+    val isWithdrawn: Boolean = false
 )
 
 object StandingsCalculator {
 
-    fun calculate(teams: List<Team>, matches: List<Match>): List<TeamStanding> {
-        val statsMap = teams.associate { it.id to MutableStanding(it) }
+    fun calculate(
+        teams: List<Team>,
+        matches: List<Match>,
+        withdrawnTeamIds: Set<Long> = emptySet()
+    ): List<TeamStanding> {
+        val statsMap = teams.associate { it.id to MutableStanding(it, withdrawnTeamIds.contains(it.id)) }
 
         for (m in matches) {
             if (m.status != "FINISHED") continue
@@ -56,6 +61,7 @@ object StandingsCalculator {
 
         val sorted = statsMap.values.sortedWith { a, b ->
             when {
+                a.isWithdrawn != b.isWithdrawn -> if (a.isWithdrawn) 1 else -1
                 b.pts != a.pts -> b.pts.compareTo(a.pts)
                 (b.gf - b.gc) != (a.gf - a.gc) -> (b.gf - b.gc).compareTo(a.gf - a.gc)
                 b.gf != a.gf -> b.gf.compareTo(a.gf)
@@ -74,12 +80,16 @@ object StandingsCalculator {
                 gf = ms.gf,
                 gc = ms.gc,
                 dg = ms.gf - ms.gc,
-                pts = ms.pts
+                pts = ms.pts,
+                isWithdrawn = ms.isWithdrawn
             )
         }
     }
 
-    private class MutableStanding(val team: Team) {
+    private class MutableStanding(
+        val team: Team,
+        val isWithdrawn: Boolean
+    ) {
         var pj = 0
         var pg = 0
         var pe = 0

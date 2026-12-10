@@ -106,9 +106,13 @@ import com.example.util.TeamCrestView
 import com.example.util.TheBiGBackupHelper
 import kotlinx.coroutines.launch
 
+import android.content.Context
 import android.graphics.Bitmap
 import android.net.Uri
+import androidx.compose.material.icons.filled.Chat
+import androidx.compose.material3.LinearProgressIndicator
 import com.example.ui.components.ExportSaveOrShareDialog
+import com.example.util.WhatsAppShareHelper
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -167,16 +171,32 @@ fun TournamentDetailScreen(
         return
     }
 
-    val standings = remember(enrolledTeams, matches) {
-        StandingsCalculator.calculate(enrolledTeams, matches)
+    val withdrawnTeamIds = remember(crossRefs) {
+        crossRefs.filter { it.isWithdrawn }.map { it.teamId }.toSet()
     }
 
-    // Auto-crown Champion in Round-Robin League when all matches finish
-    LaunchedEffect(matches, standings) {
-        if (tournament.championTeamId == null && matches.isNotEmpty() && matches.all { it.status == "FINISHED" } && standings.isNotEmpty()) {
-            val champ = standings.first().team
-            val runnerUp = standings.getOrNull(1)?.team
-            viewModel.setChampion(tournamentId, champ.id, runnerUp?.id)
+    val standings = remember(enrolledTeams, matches, withdrawnTeamIds) {
+        StandingsCalculator.calculate(enrolledTeams, matches, withdrawnTeamIds)
+    }
+
+    // Auto-crown Champion when League or Gran Final completes (ignoring withdrawn clubs)
+    LaunchedEffect(matches, standings, withdrawnTeamIds) {
+        val allFinished = matches.isNotEmpty() && matches.all { it.status == "FINISHED" }
+        val finalMatch = matches.lastOrNull { it.roundName == "Gran Final" && it.status == "FINISHED" }
+        val activeStandings = standings.filter { !it.isWithdrawn }
+        val readyToCrown = allFinished && (
+            tournament.tournamentType == TournamentModes.LEAGUE || finalMatch != null
+        )
+        if (tournament.championTeamId == null && readyToCrown && activeStandings.isNotEmpty()) {
+            if (finalMatch != null) {
+                val champId = TournamentScheduler.getMatchWinnerId(finalMatch)
+                val runnerUpId = if (champId == finalMatch.homeTeamId) finalMatch.awayTeamId else finalMatch.homeTeamId
+                viewModel.setChampion(tournamentId, champId, runnerUpId)
+            } else {
+                val champ = activeStandings.first().team
+                val runnerUp = activeStandings.getOrNull(1)?.team
+                viewModel.setChampion(tournamentId, champ.id, runnerUp?.id)
+            }
             showCelebrationDialog = true
         }
     }
@@ -326,6 +346,7 @@ fun TournamentDetailScreen(
                         tournament = tournament,
                         matches = matches,
                         enrolledTeams = enrolledTeams,
+                        withdrawnTeamIds = withdrawnTeamIds,
                         players = players,
                         onGenerate = {
                             if (enrolledTeams.size < 3) {
@@ -337,7 +358,9 @@ fun TournamentDetailScreen(
                                     tournamentId = tournamentId,
                                     tournamentType = tournament.tournamentType,
                                     teams = enrolledTeams,
-                                    homeAndAway = tournament.isHomeAwayEnabled
+                                    homeAndAway = tournament.isHomeAwayEnabled,
+                                    regularRounds = tournament.regularRounds,
+                                    matchDurationMinutes = tournament.matchDurationMinutes
                                 )
                                 for (m in newMatches) {
                                     app.repository.saveMatch(m)
@@ -354,7 +377,9 @@ fun TournamentDetailScreen(
                                         tournamentId = tournamentId,
                                         tournamentType = tournament.tournamentType,
                                         allMatches = matches,
-                                        enrolledTeams = enrolledTeams
+                                        enrolledTeams = enrolledTeams,
+                                        homeAndAway = tournament.isHomeAwayEnabled,
+                                        withdrawnTeamIds = withdrawnTeamIds
                                     )
                                     for (m in nextMatches) {
                                         app.repository.saveMatch(m)
@@ -394,23 +419,32 @@ fun TournamentDetailScreen(
                         }
                     )
                     3 -> IsolatedFinancesTabContent(
-
                         tournament = tournament,
                         enrolledTeams = enrolledTeams,
                         players = players,
                         crossRefs = crossRefs,
+                        onToggleTeamFee = { teamId, current ->
+                            viewModel.updateTeamFeeStatus(tournamentId, teamId, !current)
+                        },
                         onTogglePlayerFee = { playerId, current ->
                             scope.launch {
                                 app.repository.updatePlayerFeeStatus(playerId, !current)
                             }
                         },
-                        onUpdatePrizes = { ch, ru, sc, gk ->
+                        onUpdatePrizes = { ch, ru, sc, asst, gk, mvp ->
                             viewModel.updateTournament(
                                 tournament.copy(
+                                    prizeChampionEnabled = ch > 0,
                                     prizeChampionAmount = ch,
+                                    prizeRunnerUpEnabled = ru > 0,
                                     prizeRunnerUpAmount = ru,
+                                    prizeTopScorerEnabled = sc > 0,
                                     prizeTopScorerAmount = sc,
-                                    prizeBestGkAmount = gk
+                                    prizeTopAssisterEnabled = asst > 0,
+                                    prizeTopAssisterAmount = asst,
+                                    prizeBestGkEnabled = gk > 0,
+                                    prizeBestGkAmount = gk,
+                                    prizeMvpAmount = mvp
                                 )
                             )
                         },
@@ -535,6 +569,12 @@ private fun StandingsTabContent(
     onOpenEnroll: () -> Unit,
     onCelebrateChampion: () -> Unit
 ) {
+    val context = LocalContext.current
+    val prefs = remember { context.getSharedPreferences("thebig_prefs", Context.MODE_PRIVATE) }
+    val whatsappEnabled = prefs.getBoolean("whatsapp_group_enabled", true)
+    val effectiveWhatsappUrl = tournament.whatsappGroupUrl?.takeIf { it.isNotBlank() }
+        ?: prefs.getString("whatsapp_group_url", null)?.takeIf { it.isNotBlank() }
+
     Column(
         modifier = Modifier
             .fillMaxSize()
@@ -544,27 +584,40 @@ private fun StandingsTabContent(
     ) {
         Row(
             modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
             Button(
                 onClick = onExportTable,
                 shape = RoundedCornerShape(10.dp),
                 colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.primary),
-                modifier = Modifier.testTag("export_standings_button")
+                modifier = Modifier.weight(1f).testTag("export_standings_button")
             ) {
                 Icon(Icons.Default.Share, contentDescription = null, modifier = Modifier.size(16.dp))
                 Spacer(modifier = Modifier.width(6.dp))
-                Text("Compartir Tabla", fontSize = 12.sp)
+                Text("Compartir Tabla", fontSize = 12.sp, maxLines = 1)
             }
 
             OutlinedButton(
                 onClick = onOpenEnroll,
-                shape = RoundedCornerShape(10.dp)
+                shape = RoundedCornerShape(10.dp),
+                modifier = Modifier.weight(1f)
             ) {
                 Icon(Icons.Default.GroupAdd, contentDescription = null, modifier = Modifier.size(16.dp))
                 Spacer(modifier = Modifier.width(6.dp))
-                Text("Inscribir Clubes", fontSize = 12.sp)
+                Text("Inscribir Clubes", fontSize = 12.sp, maxLines = 1)
+            }
+        }
+
+        if (whatsappEnabled && effectiveWhatsappUrl != null) {
+            OutlinedButton(
+                onClick = { WhatsAppShareHelper.openWhatsAppUrl(context, effectiveWhatsappUrl) },
+                modifier = Modifier.fillMaxWidth().testTag("tournament_whatsapp_button"),
+                shape = RoundedCornerShape(10.dp)
+            ) {
+                Icon(Icons.Default.Chat, contentDescription = null, tint = Color(0xFF10B981), modifier = Modifier.size(16.dp))
+                Spacer(modifier = Modifier.width(6.dp))
+                Text("Grupo de WhatsApp del Torneo", fontSize = 12.sp, fontWeight = FontWeight.Bold, color = Color(0xFF10B981))
             }
         }
 
@@ -615,7 +668,7 @@ private fun StandingsTabContent(
                 contentAlignment = Alignment.Center
             ) {
                 Text(
-                    text = "Inscribe al menos 2 equipos para visualizar la tabla de posiciones.",
+                    text = "Inscribe al menos 3 equipos para visualizar la tabla de posiciones.",
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     textAlign = TextAlign.Center
@@ -665,7 +718,10 @@ private fun StandingsTabContent(
                     Card(
                         modifier = Modifier.fillMaxWidth(),
                         shape = RoundedCornerShape(10.dp),
-                        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.25f))
+                        colors = CardDefaults.cardColors(
+                            containerColor = if (s.isWithdrawn) MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.18f)
+                            else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.25f)
+                        )
                     ) {
                         Row(
                             modifier = Modifier
@@ -680,7 +736,28 @@ private fun StandingsTabContent(
                                 Text("${s.position}.", fontWeight = FontWeight.Bold, fontSize = 12.sp, modifier = Modifier.width(20.dp))
                                 TeamCrestView(team = s.team, size = 24.dp)
                                 Spacer(modifier = Modifier.width(6.dp))
-                                Text(s.team.name, fontWeight = FontWeight.SemiBold, fontSize = 12.sp, maxLines = 1)
+                                Text(
+                                    text = s.team.name,
+                                    fontWeight = FontWeight.SemiBold,
+                                    fontSize = 12.sp,
+                                    maxLines = 1,
+                                    color = if (s.isWithdrawn) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.onSurface
+                                )
+                                if (s.isWithdrawn) {
+                                    Spacer(modifier = Modifier.width(4.dp))
+                                    Surface(
+                                        shape = RoundedCornerShape(4.dp),
+                                        color = MaterialTheme.colorScheme.error.copy(alpha = 0.2f)
+                                    ) {
+                                        Text(
+                                            text = "RET",
+                                            fontSize = 8.sp,
+                                            fontWeight = FontWeight.Bold,
+                                            color = MaterialTheme.colorScheme.error,
+                                            modifier = Modifier.padding(horizontal = 4.dp, vertical = 1.dp)
+                                        )
+                                    }
+                                }
                             }
 
                             Row(
@@ -706,6 +783,7 @@ private fun StandingsTabContent(
         com.example.ui.components.VerticalKnockoutTreeFlow(
             matches = matches,
             teams = enrolledTeams,
+            tournamentName = tournament.name,
             onMatchClick = onMatchClick
         )
     }
@@ -740,6 +818,7 @@ private fun FixtureTabContent(
     tournament: com.example.data.local.entity.Tournament,
     matches: List<Match>,
     enrolledTeams: List<Team>,
+    withdrawnTeamIds: Set<Long>,
     players: List<Player>,
     onGenerate: () -> Unit,
     onAdvancePhase: () -> Unit,
@@ -751,6 +830,12 @@ private fun FixtureTabContent(
     val canAdvance = remember(tournament, matches) {
         TournamentScheduler.canAdvanceToNextPhase(tournament.tournamentType, matches)
     }
+    val byeTeamsByRound = remember(matches, enrolledTeams, withdrawnTeamIds) {
+        TournamentScheduler.computeByeTeamsByRound(matches, enrolledTeams, withdrawnTeamIds)
+    }
+    val groupedRounds = remember(matches) {
+        matches.groupBy { it.roundName }
+    }
 
     Column(
         modifier = Modifier
@@ -760,29 +845,31 @@ private fun FixtureTabContent(
     ) {
         Row(
             modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
             Button(
                 onClick = onExportFixture,
                 shape = RoundedCornerShape(10.dp),
                 colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.primary),
-                enabled = matches.isNotEmpty()
+                enabled = matches.isNotEmpty(),
+                modifier = Modifier.weight(1f)
             ) {
                 Icon(Icons.Default.Share, contentDescription = null, modifier = Modifier.size(16.dp))
                 Spacer(modifier = Modifier.width(6.dp))
-                Text("Compartir Fixture", fontSize = 12.sp)
+                Text("Compartir Fixture", fontSize = 12.sp, maxLines = 1)
             }
 
-            if (matches.isEmpty() && enrolledTeams.size >= 2) {
+            if (matches.isEmpty() && enrolledTeams.size >= 3) {
                 Button(
                     onClick = onGenerate,
                     shape = RoundedCornerShape(10.dp),
-                    colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF10B981))
+                    colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF10B981)),
+                    modifier = Modifier.weight(1f)
                 ) {
                     Icon(Icons.Default.PlayArrow, contentDescription = null, modifier = Modifier.size(16.dp))
                     Spacer(modifier = Modifier.width(6.dp))
-                    Text("Generar Calendario", fontSize = 12.sp)
+                    Text("Generar Calendario", fontSize = 12.sp, maxLines = 1)
                 }
             }
         }
@@ -826,7 +913,7 @@ private fun FixtureTabContent(
                 contentAlignment = Alignment.Center
             ) {
                 Text(
-                    text = if (enrolledTeams.size < 2) "Inscribe al menos 2 equipos para generar el fixture."
+                    text = if (enrolledTeams.size < 3) "Inscribe al menos 3 equipos para generar el fixture."
                     else "Presiona 'Generar Calendario' para calcular los partidos según el modo ${formatModeName(tournament.tournamentType)}.",
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -838,82 +925,117 @@ private fun FixtureTabContent(
                 modifier = Modifier.fillMaxSize(),
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                items(matches, key = { it.id }) { match ->
-                    val homeTeam = teamMap[match.homeTeamId]
-                    val awayTeam = teamMap[match.awayTeamId]
-                    Card(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clickable { onMatchClick(match.id) },
-                        shape = RoundedCornerShape(12.dp),
-                        colors = CardDefaults.cardColors(
-                            containerColor = if (match.status == "LIVE") MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.3f)
-                            else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f)
-                        )
-                    ) {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(12.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween
-                        ) {
-                            Column(modifier = Modifier.weight(1f)) {
-                                Row(verticalAlignment = Alignment.CenterVertically) {
-                                    Text(match.roundName, fontSize = 11.sp, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.primary)
-                                    Spacer(modifier = Modifier.width(6.dp))
-                                    IconButton(
-                                        onClick = { onShowRoster(match) },
-                                        modifier = Modifier.size(24.dp)
-                                    ) {
-                                        Icon(
-                                            Icons.Default.FormatListNumbered,
-                                            contentDescription = "Alineación",
-                                            modifier = Modifier.size(15.dp),
-                                            tint = MaterialTheme.colorScheme.primary
-                                        )
-                                    }
-                                }
-                                Spacer(modifier = Modifier.height(2.dp))
-                                Row(verticalAlignment = Alignment.CenterVertically) {
-                                    TeamCrestView(team = homeTeam, size = 24.dp)
-                                    Spacer(modifier = Modifier.width(6.dp))
-                                    Text(homeTeam?.name ?: "Local", fontWeight = FontWeight.Bold, fontSize = 13.sp)
-                                }
-                                Spacer(modifier = Modifier.height(4.dp))
-                                Row(verticalAlignment = Alignment.CenterVertically) {
-                                    TeamCrestView(team = awayTeam, size = 24.dp)
-                                    Spacer(modifier = Modifier.width(6.dp))
-                                    Text(awayTeam?.name ?: "Visitante", fontWeight = FontWeight.Bold, fontSize = 13.sp)
-                                }
-                            }
-
-                            Column(horizontalAlignment = Alignment.End) {
-                                if (match.status == "FINISHED" || match.status == "LIVE") {
-                                    Text("${match.homeScore} - ${match.awayScore}", fontWeight = FontWeight.Black, fontSize = 18.sp)
+                groupedRounds.forEach { (roundName, roundMatches) ->
+                    item(key = "header_$roundName") {
+                        val byeTeams = byeTeamsByRound[roundName].orEmpty()
+                        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            Text(
+                                text = roundName,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Black,
+                                color = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.padding(top = 4.dp)
+                            )
+                            if (byeTeams.isNotEmpty()) {
+                                val byePrefix = if (roundName.contains("Previa", true) || roundName.contains("Semifinal", true)) {
+                                    "Pase Directo (BYE)"
                                 } else {
-                                    Text("VS", fontWeight = FontWeight.Bold, fontSize = 14.sp, color = MaterialTheme.colorScheme.outline)
+                                    "Fecha Libre (Descansa)"
                                 }
                                 Surface(
-                                    shape = RoundedCornerShape(6.dp),
-                                    color = when (match.status) {
-                                        "LIVE" -> Color(0xFF10B981)
-                                        "FINISHED" -> MaterialTheme.colorScheme.outlineVariant
-                                        else -> MaterialTheme.colorScheme.primary.copy(alpha = 0.2f)
-                                    },
-                                    modifier = Modifier.padding(top = 4.dp)
+                                    shape = RoundedCornerShape(8.dp),
+                                    color = Color(0xFFF59E0B).copy(alpha = 0.14f),
+                                    modifier = Modifier.fillMaxWidth()
                                 ) {
                                     Text(
-                                        text = when (match.status) {
-                                            "LIVE" -> "EN VIVO"
-                                            "FINISHED" -> "FINAL"
-                                            else -> "PROGRAMADO"
-                                        },
-                                        fontSize = 9.sp,
-                                        fontWeight = FontWeight.Bold,
-                                        color = if (match.status == "LIVE") Color.White else MaterialTheme.colorScheme.onSurface,
-                                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                        text = "$byePrefix: ${byeTeams.joinToString(", ") { it.name }}",
+                                        fontSize = 11.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = Color(0xFFF59E0B),
+                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
                                     )
+                                }
+                            }
+                        }
+                    }
+
+                    items(roundMatches, key = { it.id }) { match ->
+                        val homeTeam = teamMap[match.homeTeamId]
+                        val awayTeam = teamMap[match.awayTeamId]
+                        Card(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable { onMatchClick(match.id) },
+                            shape = RoundedCornerShape(12.dp),
+                            colors = CardDefaults.cardColors(
+                                containerColor = if (match.status == "LIVE") MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.3f)
+                                else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f)
+                            )
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(12.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Row(verticalAlignment = Alignment.CenterVertically) {
+                                        Text(match.roundName, fontSize = 11.sp, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.primary)
+                                        Spacer(modifier = Modifier.width(6.dp))
+                                        IconButton(
+                                            onClick = { onShowRoster(match) },
+                                            modifier = Modifier.size(32.dp)
+                                        ) {
+                                            Icon(
+                                                Icons.Default.FormatListNumbered,
+                                                contentDescription = "Alineación",
+                                                modifier = Modifier.size(16.dp),
+                                                tint = MaterialTheme.colorScheme.primary
+                                            )
+                                        }
+                                    }
+                                    Spacer(modifier = Modifier.height(2.dp))
+                                    Row(verticalAlignment = Alignment.CenterVertically) {
+                                        TeamCrestView(team = homeTeam, size = 24.dp)
+                                        Spacer(modifier = Modifier.width(6.dp))
+                                        Text(homeTeam?.name ?: "Local", fontWeight = FontWeight.Bold, fontSize = 13.sp)
+                                    }
+                                    Spacer(modifier = Modifier.height(4.dp))
+                                    Row(verticalAlignment = Alignment.CenterVertically) {
+                                        TeamCrestView(team = awayTeam, size = 24.dp)
+                                        Spacer(modifier = Modifier.width(6.dp))
+                                        Text(awayTeam?.name ?: "Visitante", fontWeight = FontWeight.Bold, fontSize = 13.sp)
+                                    }
+                                }
+
+                                Column(horizontalAlignment = Alignment.End) {
+                                    if (match.status == "FINISHED" || match.status == "LIVE") {
+                                        Text("${match.homeScore} - ${match.awayScore}", fontWeight = FontWeight.Black, fontSize = 18.sp)
+                                    } else {
+                                        Text("VS", fontWeight = FontWeight.Bold, fontSize = 14.sp, color = MaterialTheme.colorScheme.outline)
+                                    }
+                                    Surface(
+                                        shape = RoundedCornerShape(6.dp),
+                                        color = when (match.status) {
+                                            "LIVE" -> Color(0xFF10B981)
+                                            "FINISHED" -> MaterialTheme.colorScheme.outlineVariant
+                                            else -> MaterialTheme.colorScheme.primary.copy(alpha = 0.2f)
+                                        },
+                                        modifier = Modifier.padding(top = 4.dp)
+                                    ) {
+                                        Text(
+                                            text = when (match.status) {
+                                                "LIVE" -> "EN VIVO"
+                                                "FINISHED" -> "FINAL"
+                                                else -> "PROGRAMADO"
+                                            },
+                                            fontSize = 9.sp,
+                                            fontWeight = FontWeight.Bold,
+                                            color = if (match.status == "LIVE") Color.White else MaterialTheme.colorScheme.onSurface,
+                                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                        )
+                                    }
                                 }
                             }
                         }
@@ -942,27 +1064,30 @@ private fun StatisticsTabContent(
             .padding(14.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Text("Líderes y Distinciones", fontWeight = FontWeight.Bold, fontSize = 16.sp)
-            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text("Líderes y Distinciones", fontWeight = FontWeight.Bold, fontSize = 17.sp)
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
                 Button(
                     onClick = onExportUnifiedLeaders,
                     shape = RoundedCornerShape(10.dp),
-                    colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFF59E0B))
+                    colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFF59E0B)),
+                    modifier = Modifier.weight(1f)
                 ) {
                     Icon(Icons.Default.Share, contentDescription = null, modifier = Modifier.size(16.dp), tint = Color.Black)
-                    Spacer(modifier = Modifier.width(4.dp))
-                    Text("Líderes 1:1", fontSize = 11.sp, fontWeight = FontWeight.Black, color = Color.Black)
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text("Compartir Líderes", fontSize = 12.sp, fontWeight = FontWeight.Black, color = Color.Black, maxLines = 1)
                 }
                 OutlinedButton(
                     onClick = onExportScorers,
-                    shape = RoundedCornerShape(10.dp)
+                    shape = RoundedCornerShape(10.dp),
+                    modifier = Modifier.weight(1f)
                 ) {
-                    Text("Goleadores", fontSize = 11.sp)
+                    Icon(Icons.Default.SportsSoccer, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text("Goleadores", fontSize = 12.sp, maxLines = 1)
                 }
             }
         }
@@ -1068,24 +1193,69 @@ private fun IsolatedFinancesTabContent(
     enrolledTeams: List<Team>,
     players: List<Player>,
     crossRefs: List<TournamentTeamCrossRef>,
+    onToggleTeamFee: (teamId: Long, current: Boolean) -> Unit,
     onTogglePlayerFee: (playerId: Long, current: Boolean) -> Unit,
-    onUpdatePrizes: (champion: Double, runnerUp: Double, scorer: Double, bestGk: Double) -> Unit,
+    onUpdatePrizes: (champion: Double, runnerUp: Double, scorer: Double, assister: Double, bestGk: Double, mvp: Double) -> Unit,
     onUpdateCardFines: (yellow: Double, red: Double, mvpPool: Boolean) -> Unit
 ) {
     val totalTeams = enrolledTeams.size
-    val totalCollected = if (tournament.financialModel == "BY_PLAYER") {
-        PrizeCalculator.roundToTen(tournament.feePerPlayer * (tournament.playersPerTeam.coerceAtLeast(1)) * totalTeams)
+    val totalCollectible = if (tournament.financialModel == "BY_PLAYER") {
+        enrolledTeams.sumOf { t ->
+            val count = players.count { it.teamId == t.id }.coerceAtLeast(tournament.playersPerTeam.coerceAtLeast(1))
+            count * tournament.entryFee
+        }
     } else {
-        PrizeCalculator.roundToTen((if (tournament.totalTeamFee > 0) tournament.totalTeamFee else tournament.entryFee) * totalTeams)
+        (if (tournament.totalTeamFee > 0) tournament.totalTeamFee else tournament.entryFee) * totalTeams
     }
 
-    // Local instant checkbox reaction map
+    // Local instant checkbox reaction map for player fees
     val localFeeMap = remember { mutableStateMapOf<Long, Boolean>() }
     LaunchedEffect(players) {
         players.forEach { p ->
             localFeeMap[p.id] = p.feePaid
         }
     }
+
+    val collectedAmount = if (tournament.financialModel == "BY_PLAYER") {
+        players.count { localFeeMap[it.id] ?: it.feePaid } * tournament.entryFee
+    } else {
+        val teamFee = if (tournament.totalTeamFee > 0) tournament.totalTeamFee else tournament.entryFee
+        enrolledTeams.sumOf { t ->
+            val teamPaid = crossRefs.firstOrNull { it.teamId == t.id }?.feePaid == true
+            if (teamPaid) {
+                teamFee
+            } else {
+                val tPlayers = players.filter { it.teamId == t.id }
+                if (tPlayers.isNotEmpty()) {
+                    val paidCount = tPlayers.count { localFeeMap[it.id] ?: it.feePaid }
+                    (paidCount.toDouble() / tPlayers.size.toDouble()) * teamFee
+                } else 0.0
+            }
+        }
+    }.coerceIn(0.0, totalCollectible.coerceAtLeast(0.0))
+
+    val missingAmount = (totalCollectible - collectedAmount).coerceAtLeast(0.0)
+    val collectionProgress = if (totalCollectible > 0.0) {
+        (collectedAmount / totalCollectible).toFloat().coerceIn(0f, 1f)
+    } else 0f
+
+    var prizeDistributionMode by remember { mutableStateOf("FIXED") } // FIXED vs PERCENTAGE
+
+    // Exact fixed prize text states
+    var fixedChampText by remember(tournament.prizeChampionAmount) { mutableStateOf(tournament.prizeChampionAmount.toInt().toString()) }
+    var fixedRunnerText by remember(tournament.prizeRunnerUpAmount) { mutableStateOf(tournament.prizeRunnerUpAmount.toInt().toString()) }
+    var fixedScorerText by remember(tournament.prizeTopScorerAmount) { mutableStateOf(tournament.prizeTopScorerAmount.toInt().toString()) }
+    var fixedAssisterText by remember(tournament.prizeTopAssisterAmount) { mutableStateOf(tournament.prizeTopAssisterAmount.toInt().toString()) }
+    var fixedGkText by remember(tournament.prizeBestGkAmount) { mutableStateOf(tournament.prizeBestGkAmount.toInt().toString()) }
+    var fixedMvpText by remember(tournament.prizeMvpAmount) { mutableStateOf(tournament.prizeMvpAmount.toInt().toString()) }
+
+    val fixedSum = (fixedChampText.toDoubleOrNull() ?: 0.0) +
+        (fixedRunnerText.toDoubleOrNull() ?: 0.0) +
+        (fixedScorerText.toDoubleOrNull() ?: 0.0) +
+        (fixedAssisterText.toDoubleOrNull() ?: 0.0) +
+        (fixedGkText.toDoubleOrNull() ?: 0.0) +
+        (fixedMvpText.toDoubleOrNull() ?: 0.0)
+    val isFixedExceeded = totalCollectible > 0.0 && fixedSum > totalCollectible
 
     // Sliders for dynamic 100% hierarchical rebalancing
     var percentages by remember(tournament) {
@@ -1111,100 +1281,247 @@ private fun IsolatedFinancesTabContent(
             .padding(14.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
-        // Pool Summary Card
+        // Exact Pool & Collection Progress Card
         Card(
             modifier = Modifier.fillMaxWidth(),
             shape = RoundedCornerShape(14.dp),
-            colors = CardDefaults.cardColors(containerColor = Color(0xFFF59E0B).copy(alpha = 0.15f))
+            colors = CardDefaults.cardColors(containerColor = Color(0xFFF59E0B).copy(alpha = 0.14f))
         ) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(16.dp),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Column {
-                    Text("POZO TOTAL DE PREMIOS (REDONDEO A 10)", color = Color(0xFFF59E0B), fontWeight = FontWeight.Black, fontSize = 11.sp)
-                    val feeDesc = if (tournament.financialModel == "BY_PLAYER") {
-                        "$totalTeams Clubes × ($${tournament.feePerPlayer.toInt()} × ${tournament.playersPerTeam} jug)"
-                    } else {
-                        "$totalTeams Clubes × $${(if (tournament.totalTeamFee > 0) tournament.totalTeamFee else tournament.entryFee).toInt()}"
+            Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text("RESUMEN FINANCIERO DEL TORNEO", color = Color(0xFFF59E0B), fontWeight = FontWeight.Black, fontSize = 11.sp)
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Column {
+                        Text("Total a recolectar", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Text("$${"%.2f".format(totalCollectible)}", fontWeight = FontWeight.Black, fontSize = 16.sp, color = Color(0xFFF59E0B))
                     }
-                    Text(feeDesc, fontSize = 12.sp)
+                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                        Text("Recolectado", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Text("$${"%.2f".format(collectedAmount)}", fontWeight = FontWeight.Black, fontSize = 16.sp, color = Color(0xFF10B981))
+                    }
+                    Column(horizontalAlignment = Alignment.End) {
+                        Text("Faltante", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Text("$${"%.2f".format(missingAmount)}", fontWeight = FontWeight.Black, fontSize = 16.sp, color = MaterialTheme.colorScheme.error)
+                    }
                 }
-                Text("$${"%.0f".format(totalCollected)}", fontWeight = FontWeight.Black, fontSize = 22.sp, color = Color(0xFFF59E0B))
+
+                LinearProgressIndicator(
+                    progress = { collectionProgress },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(8.dp),
+                    color = Color(0xFF10B981),
+                    trackColor = MaterialTheme.colorScheme.surfaceVariant
+                )
+                Text(
+                    text = "${(collectionProgress * 100).toInt()}% recaudado",
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
             }
         }
 
-        // Proportional Hierarchical Auto-balancing Sliders
-        Card(
+        // Prize Distribution Mode Selector (Fixed Exact Amounts vs Proportional %)
+        Row(
             modifier = Modifier.fillMaxWidth(),
-            shape = RoundedCornerShape(14.dp),
-            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f))
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                Text("Reparto Proporcional de Premios (Total 100%):", fontWeight = FontWeight.Bold, fontSize = 13.sp)
+            FilterChip(
+                selected = prizeDistributionMode == "FIXED",
+                onClick = { prizeDistributionMode = "FIXED" },
+                label = { Text("Premios Fijos ($)", fontSize = 12.sp) },
+                modifier = Modifier.weight(1f)
+            )
+            FilterChip(
+                selected = prizeDistributionMode == "PERCENTAGE",
+                onClick = { prizeDistributionMode = "PERCENTAGE" },
+                label = { Text("Porcentual (100%)", fontSize = 12.sp) },
+                modifier = Modifier.weight(1f)
+            )
+        }
 
-                PrizeSliderRow(
-                    label = "Campeón",
-                    percentage = percentages[PrizeCategory.CHAMPION] ?: 50f,
-                    amount = PrizeCalculator.roundToTen(totalCollected * ((percentages[PrizeCategory.CHAMPION] ?: 50f).toDouble() / 100.0)),
-                    color = Color(0xFF10B981),
-                    onValueChange = { newVal ->
-                        percentages = PrizeCalculator.rebalanceHierarchicalPercentages(PrizeCategory.CHAMPION, newVal, percentages)
-                        val ch = PrizeCalculator.roundToTen(totalCollected * ((percentages[PrizeCategory.CHAMPION] ?: 0f).toDouble() / 100.0))
-                        val ru = PrizeCalculator.roundToTen(totalCollected * ((percentages[PrizeCategory.RUNNER_UP] ?: 0f).toDouble() / 100.0))
-                        val sc = PrizeCalculator.roundToTen(totalCollected * ((percentages[PrizeCategory.TOP_SCORER] ?: 0f).toDouble() / 100.0))
-                        val gk = PrizeCalculator.roundToTen(totalCollected * ((percentages[PrizeCategory.BEST_GK] ?: 0f).toDouble() / 100.0))
-                        onUpdatePrizes(ch, ru, sc, gk)
+        if (prizeDistributionMode == "FIXED") {
+            Card(
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(14.dp),
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f))
+            ) {
+                Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text("Premios Fijos y Distribución Exacta:", fontWeight = FontWeight.Bold, fontSize = 13.sp)
+                        Text(
+                            text = "$${"%.0f".format(fixedSum)} / $${"%.0f".format(totalCollectible)}",
+                            fontWeight = FontWeight.Black,
+                            fontSize = 12.sp,
+                            color = if (isFixedExceeded) MaterialTheme.colorScheme.error else Color(0xFF10B981)
+                        )
                     }
-                )
 
-                PrizeSliderRow(
-                    label = "Subcampeón",
-                    percentage = percentages[PrizeCategory.RUNNER_UP] ?: 25f,
-                    amount = PrizeCalculator.roundToTen(totalCollected * ((percentages[PrizeCategory.RUNNER_UP] ?: 25f).toDouble() / 100.0)),
-                    color = Color(0xFF3B82F6),
-                    onValueChange = { newVal ->
-                        percentages = PrizeCalculator.rebalanceHierarchicalPercentages(PrizeCategory.RUNNER_UP, newVal, percentages)
-                        val ch = PrizeCalculator.roundToTen(totalCollected * ((percentages[PrizeCategory.CHAMPION] ?: 0f).toDouble() / 100.0))
-                        val ru = PrizeCalculator.roundToTen(totalCollected * ((percentages[PrizeCategory.RUNNER_UP] ?: 0f).toDouble() / 100.0))
-                        val sc = PrizeCalculator.roundToTen(totalCollected * ((percentages[PrizeCategory.TOP_SCORER] ?: 0f).toDouble() / 100.0))
-                        val gk = PrizeCalculator.roundToTen(totalCollected * ((percentages[PrizeCategory.BEST_GK] ?: 0f).toDouble() / 100.0))
-                        onUpdatePrizes(ch, ru, sc, gk)
+                    if (isFixedExceeded) {
+                        Text(
+                            text = "La suma de premios ($${"%.0f".format(fixedSum)}) supera el total a recolectar ($${"%.0f".format(totalCollectible)}).",
+                            fontSize = 11.sp,
+                            color = MaterialTheme.colorScheme.error,
+                            fontWeight = FontWeight.Bold
+                        )
                     }
-                )
 
-                PrizeSliderRow(
-                    label = "Goleador",
-                    percentage = percentages[PrizeCategory.TOP_SCORER] ?: 15f,
-                    amount = PrizeCalculator.roundToTen(totalCollected * ((percentages[PrizeCategory.TOP_SCORER] ?: 15f).toDouble() / 100.0)),
-                    color = Color(0xFFEC4899),
-                    onValueChange = { newVal ->
-                        percentages = PrizeCalculator.rebalanceHierarchicalPercentages(PrizeCategory.TOP_SCORER, newVal, percentages)
-                        val ch = PrizeCalculator.roundToTen(totalCollected * ((percentages[PrizeCategory.CHAMPION] ?: 0f).toDouble() / 100.0))
-                        val ru = PrizeCalculator.roundToTen(totalCollected * ((percentages[PrizeCategory.RUNNER_UP] ?: 0f).toDouble() / 100.0))
-                        val sc = PrizeCalculator.roundToTen(totalCollected * ((percentages[PrizeCategory.TOP_SCORER] ?: 0f).toDouble() / 100.0))
-                        val gk = PrizeCalculator.roundToTen(totalCollected * ((percentages[PrizeCategory.BEST_GK] ?: 0f).toDouble() / 100.0))
-                        onUpdatePrizes(ch, ru, sc, gk)
+                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        OutlinedTextField(
+                            value = fixedChampText,
+                            onValueChange = { fixedChampText = it.filter { c -> c.isDigit() || c == '.' } },
+                            label = { Text("Campeón ($)") },
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                            singleLine = true,
+                            modifier = Modifier.weight(1f)
+                        )
+                        OutlinedTextField(
+                            value = fixedRunnerText,
+                            onValueChange = { fixedRunnerText = it.filter { c -> c.isDigit() || c == '.' } },
+                            label = { Text("Subcampeón ($)") },
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                            singleLine = true,
+                            modifier = Modifier.weight(1f)
+                        )
                     }
-                )
 
-                PrizeSliderRow(
-                    label = "Valla Menos Vencida",
-                    percentage = percentages[PrizeCategory.BEST_GK] ?: 10f,
-                    amount = PrizeCalculator.roundToTen(totalCollected * ((percentages[PrizeCategory.BEST_GK] ?: 10f).toDouble() / 100.0)),
-                    color = Color(0xFFF59E0B),
-                    onValueChange = { newVal ->
-                        percentages = PrizeCalculator.rebalanceHierarchicalPercentages(PrizeCategory.BEST_GK, newVal, percentages)
-                        val ch = PrizeCalculator.roundToTen(totalCollected * ((percentages[PrizeCategory.CHAMPION] ?: 0f).toDouble() / 100.0))
-                        val ru = PrizeCalculator.roundToTen(totalCollected * ((percentages[PrizeCategory.RUNNER_UP] ?: 0f).toDouble() / 100.0))
-                        val sc = PrizeCalculator.roundToTen(totalCollected * ((percentages[PrizeCategory.TOP_SCORER] ?: 0f).toDouble() / 100.0))
-                        val gk = PrizeCalculator.roundToTen(totalCollected * ((percentages[PrizeCategory.BEST_GK] ?: 0f).toDouble() / 100.0))
-                        onUpdatePrizes(ch, ru, sc, gk)
+                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        OutlinedTextField(
+                            value = fixedScorerText,
+                            onValueChange = { fixedScorerText = it.filter { c -> c.isDigit() || c == '.' } },
+                            label = { Text("Goleador ($)") },
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                            singleLine = true,
+                            modifier = Modifier.weight(1f)
+                        )
+                        OutlinedTextField(
+                            value = fixedAssisterText,
+                            onValueChange = { fixedAssisterText = it.filter { c -> c.isDigit() || c == '.' } },
+                            label = { Text("Asistidor ($)") },
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                            singleLine = true,
+                            modifier = Modifier.weight(1f)
+                        )
                     }
-                )
+
+                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        OutlinedTextField(
+                            value = fixedGkText,
+                            onValueChange = { fixedGkText = it.filter { c -> c.isDigit() || c == '.' } },
+                            label = { Text("Mejor Portero ($)") },
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                            singleLine = true,
+                            modifier = Modifier.weight(1f)
+                        )
+                        OutlinedTextField(
+                            value = fixedMvpText,
+                            onValueChange = { fixedMvpText = it.filter { c -> c.isDigit() || c == '.' } },
+                            label = { Text("MVP ($)") },
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                            singleLine = true,
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+
+                    val context = LocalContext.current
+                    Button(
+                        onClick = {
+                            onUpdatePrizes(
+                                fixedChampText.toDoubleOrNull() ?: 0.0,
+                                fixedRunnerText.toDoubleOrNull() ?: 0.0,
+                                fixedScorerText.toDoubleOrNull() ?: 0.0,
+                                fixedAssisterText.toDoubleOrNull() ?: 0.0,
+                                fixedGkText.toDoubleOrNull() ?: 0.0,
+                                fixedMvpText.toDoubleOrNull() ?: 0.0
+                            )
+                            android.widget.Toast.makeText(context, "Premios exactos guardados", android.widget.Toast.LENGTH_SHORT).show()
+                        },
+                        enabled = !isFixedExceeded,
+                        modifier = Modifier.fillMaxWidth().testTag("save_fixed_prizes_button"),
+                        shape = RoundedCornerShape(10.dp),
+                        colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF10B981))
+                    ) {
+                        Text("Guardar Premios Exactos", fontWeight = FontWeight.Bold)
+                    }
+                }
+            }
+        } else {
+            // Proportional Hierarchical Auto-balancing Sliders
+            Card(
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(14.dp),
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f))
+            ) {
+                Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text("Reparto Proporcional de Premios (Total 100%):", fontWeight = FontWeight.Bold, fontSize = 13.sp)
+
+                    PrizeSliderRow(
+                        label = "Campeón",
+                        percentage = percentages[PrizeCategory.CHAMPION] ?: 50f,
+                        amount = totalCollectible * ((percentages[PrizeCategory.CHAMPION] ?: 50f).toDouble() / 100.0),
+                        color = Color(0xFF10B981),
+                        onValueChange = { newVal ->
+                            percentages = PrizeCalculator.rebalanceHierarchicalPercentages(PrizeCategory.CHAMPION, newVal, percentages)
+                            val ch = totalCollectible * ((percentages[PrizeCategory.CHAMPION] ?: 0f).toDouble() / 100.0)
+                            val ru = totalCollectible * ((percentages[PrizeCategory.RUNNER_UP] ?: 0f).toDouble() / 100.0)
+                            val sc = totalCollectible * ((percentages[PrizeCategory.TOP_SCORER] ?: 0f).toDouble() / 100.0)
+                            val gk = totalCollectible * ((percentages[PrizeCategory.BEST_GK] ?: 0f).toDouble() / 100.0)
+                            onUpdatePrizes(ch, ru, sc, tournament.prizeTopAssisterAmount, gk, tournament.prizeMvpAmount)
+                        }
+                    )
+
+                    PrizeSliderRow(
+                        label = "Subcampeón",
+                        percentage = percentages[PrizeCategory.RUNNER_UP] ?: 25f,
+                        amount = totalCollectible * ((percentages[PrizeCategory.RUNNER_UP] ?: 25f).toDouble() / 100.0),
+                        color = Color(0xFF3B82F6),
+                        onValueChange = { newVal ->
+                            percentages = PrizeCalculator.rebalanceHierarchicalPercentages(PrizeCategory.RUNNER_UP, newVal, percentages)
+                            val ch = totalCollectible * ((percentages[PrizeCategory.CHAMPION] ?: 0f).toDouble() / 100.0)
+                            val ru = totalCollectible * ((percentages[PrizeCategory.RUNNER_UP] ?: 0f).toDouble() / 100.0)
+                            val sc = totalCollectible * ((percentages[PrizeCategory.TOP_SCORER] ?: 0f).toDouble() / 100.0)
+                            val gk = totalCollectible * ((percentages[PrizeCategory.BEST_GK] ?: 0f).toDouble() / 100.0)
+                            onUpdatePrizes(ch, ru, sc, tournament.prizeTopAssisterAmount, gk, tournament.prizeMvpAmount)
+                        }
+                    )
+
+                    PrizeSliderRow(
+                        label = "Goleador",
+                        percentage = percentages[PrizeCategory.TOP_SCORER] ?: 15f,
+                        amount = totalCollectible * ((percentages[PrizeCategory.TOP_SCORER] ?: 15f).toDouble() / 100.0),
+                        color = Color(0xFFEC4899),
+                        onValueChange = { newVal ->
+                            percentages = PrizeCalculator.rebalanceHierarchicalPercentages(PrizeCategory.TOP_SCORER, newVal, percentages)
+                            val ch = totalCollectible * ((percentages[PrizeCategory.CHAMPION] ?: 0f).toDouble() / 100.0)
+                            val ru = totalCollectible * ((percentages[PrizeCategory.RUNNER_UP] ?: 0f).toDouble() / 100.0)
+                            val sc = totalCollectible * ((percentages[PrizeCategory.TOP_SCORER] ?: 0f).toDouble() / 100.0)
+                            val gk = totalCollectible * ((percentages[PrizeCategory.BEST_GK] ?: 0f).toDouble() / 100.0)
+                            onUpdatePrizes(ch, ru, sc, tournament.prizeTopAssisterAmount, gk, tournament.prizeMvpAmount)
+                        }
+                    )
+
+                    PrizeSliderRow(
+                        label = "Valla Menos Vencida",
+                        percentage = percentages[PrizeCategory.BEST_GK] ?: 10f,
+                        amount = totalCollectible * ((percentages[PrizeCategory.BEST_GK] ?: 10f).toDouble() / 100.0),
+                        color = Color(0xFFF59E0B),
+                        onValueChange = { newVal ->
+                            percentages = PrizeCalculator.rebalanceHierarchicalPercentages(PrizeCategory.BEST_GK, newVal, percentages)
+                            val ch = totalCollectible * ((percentages[PrizeCategory.CHAMPION] ?: 0f).toDouble() / 100.0)
+                            val ru = totalCollectible * ((percentages[PrizeCategory.RUNNER_UP] ?: 0f).toDouble() / 100.0)
+                            val sc = totalCollectible * ((percentages[PrizeCategory.TOP_SCORER] ?: 0f).toDouble() / 100.0)
+                            val gk = totalCollectible * ((percentages[PrizeCategory.BEST_GK] ?: 0f).toDouble() / 100.0)
+                            onUpdatePrizes(ch, ru, sc, tournament.prizeTopAssisterAmount, gk, tournament.prizeMvpAmount)
+                        }
+                    )
+                }
             }
         }
 
@@ -1275,24 +1592,43 @@ private fun IsolatedFinancesTabContent(
             }
         }
 
-        // Player Fee Checklist with instant 0ms visual feedback
-        Text("Control de Cuotas por Jugador:", fontWeight = FontWeight.Bold, fontSize = 14.sp)
+        // Club & Player Fee Checklist with instant visual feedback
+        Text("Control de Cuotas (Clubes y Jugadores):", fontWeight = FontWeight.Bold, fontSize = 14.sp)
 
         if (enrolledTeams.isEmpty()) {
             Text("No hay clubes inscritos en el torneo.", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
         } else {
             enrolledTeams.forEach { team ->
                 val teamPlayers = players.filter { it.teamId == team.id }
+                val teamCrossRef = crossRefs.firstOrNull { it.teamId == team.id }
+                val isTeamFeePaid = teamCrossRef?.feePaid == true
                 Card(
                     modifier = Modifier.fillMaxWidth(),
                     shape = RoundedCornerShape(12.dp),
                     colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.3f))
                 ) {
                     Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            TeamCrestView(team = team, size = 26.dp)
-                            Spacer(modifier = Modifier.width(8.dp))
-                            Text(team.name, fontWeight = FontWeight.Bold, fontSize = 13.sp)
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
+                                TeamCrestView(team = team, size = 26.dp)
+                                Spacer(modifier = Modifier.width(8.dp))
+                                Text(team.name, fontWeight = FontWeight.Bold, fontSize = 13.sp)
+                            }
+                            FilterChip(
+                                selected = isTeamFeePaid,
+                                onClick = { onToggleTeamFee(team.id, isTeamFeePaid) },
+                                label = {
+                                    Text(
+                                        text = if (isTeamFeePaid) "Club Pagado" else "Marcar Club",
+                                        fontSize = 11.sp,
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                }
+                            )
                         }
 
                         if (teamPlayers.isEmpty()) {

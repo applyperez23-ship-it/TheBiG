@@ -142,112 +142,31 @@ object TheBiGBackupHelper {
         tournamentId: Long
     ): Uri? = withContext(Dispatchers.IO) {
         try {
-            val root = JSONObject()
-            root.put("format", "THEBIG_TB_ZIP")
-            root.put("version", 7)
-            root.put("type", "TOURNAMENT")
-            root.put("timestamp", System.currentTimeMillis())
-
             val tournament = repository.getTournamentOnce(tournamentId) ?: return@withContext null
-            val tObj = JSONObject().apply {
-                put("id", tournament.id)
-                put("name", tournament.name)
-                put("edition", tournament.edition)
-                put("entryFee", tournament.entryFee)
-                put("playersPerTeam", tournament.playersPerTeam)
-                put("matchDurationMinutes", tournament.matchDurationMinutes)
-                put("status", tournament.status)
-                put("tournamentType", tournament.tournamentType)
-                put("awardTiming", tournament.awardTiming)
-                put("financialModel", tournament.financialModel)
-                put("prizeChampionAmount", tournament.prizeChampionAmount)
-                put("prizeRunnerUpAmount", tournament.prizeRunnerUpAmount)
-                put("prizeTopScorerAmount", tournament.prizeTopScorerAmount)
-                put("prizeBestGkAmount", tournament.prizeBestGkAmount)
-            }
-            root.put("tournament", tObj)
+            val jsonContent = repository.exportTournamentToJson(tournamentId, context)
+            val root = JSONObject(jsonContent)
+            root.put("format", "THEBIG_TB_ZIP")
+            root.put("version", 9)
+            root.put("type", "TOURNAMENT")
 
             val teams = repository.getTeamsForTournamentOnce(tournamentId)
-            val teamArr = JSONArray()
-            val crestsToZip = mutableListOf<Pair<String, File>>() // zipEntryName -> File
-
+            val crestsToZip = mutableListOf<Pair<String, File>>()
             for (team in teams) {
-                val obj = JSONObject().apply {
-                    put("id", team.id)
-                    put("name", team.name)
-                    put("shortName", team.shortName)
-                    put("shieldVectorIndex", team.shieldVectorIndex)
-                    put("shieldPrimaryColorHex", team.shieldPrimaryColorHex)
-                    put("primaryColorHex", team.primaryColorHex)
-                    put("secondaryColorHex", team.secondaryColorHex)
-                    put("borderColorHex", team.borderColorHex)
-                    put("jerseyPattern", team.jerseyPattern)
-                    put("goalkeeperColorHex", team.goalkeeperColorHex)
-
-                    val shieldB64 = fileOrUriToBase64(context, team.customShieldUri)
-                    if (shieldB64 != null) {
-                        put("customShieldBase64", shieldB64)
-                    }
-
-                    if (team.customShieldUri != null) {
-                        try {
-                            val uri = Uri.parse(team.customShieldUri)
-                            val path = uri.path
-                            if (path != null) {
-                                val file = File(path)
-                                if (file.exists()) {
-                                    val entryName = "crests/shield_team_${team.id}.png"
-                                    put("crestZipEntry", entryName)
-                                    crestsToZip.add(entryName to file)
-                                }
+                if (team.customShieldUri != null) {
+                    try {
+                        val uri = Uri.parse(team.customShieldUri)
+                        val path = uri.path
+                        if (path != null) {
+                            val file = File(path)
+                            if (file.exists()) {
+                                crestsToZip.add("crests/shield_team_${team.id}.png" to file)
                             }
-                        } catch (e: Exception) {
-                            e.printStackTrace()
                         }
+                    } catch (e: Exception) {
+                        e.printStackTrace()
                     }
                 }
-                teamArr.put(obj)
             }
-            root.put("teams", teamArr)
-
-            val teamIds = teams.map { it.id }
-            val players = repository.getPlayersForTeamsOnce(teamIds)
-            val playerArr = JSONArray()
-            for (p in players) {
-                val pObj = JSONObject().apply {
-                    put("id", p.id)
-                    put("teamId", p.teamId)
-                    put("name", p.name)
-                    put("dorsal", p.dorsal)
-                    put("isGoalkeeper", p.isGoalkeeper)
-                    put("isCaptain", p.isCaptain)
-                    put("feePaid", p.feePaid)
-                    val photoB64 = fileOrUriToBase64(context, p.photoUri)
-                    if (photoB64 != null) {
-                        put("photoBase64", photoB64)
-                    }
-                }
-                playerArr.put(pObj)
-            }
-            root.put("players", playerArr)
-
-            val matches = repository.getMatchesForTournamentOnce(tournamentId)
-            val matchesArr = JSONArray()
-            for (m in matches) {
-                val obj = JSONObject().apply {
-                    put("id", m.id)
-                    put("homeTeamId", m.homeTeamId)
-                    put("awayTeamId", m.awayTeamId)
-                    put("homeScore", m.homeScore)
-                    put("awayScore", m.awayScore)
-                    put("homePenalties", m.homePenalties)
-                    put("awayPenalties", m.awayPenalties)
-                    put("roundName", m.roundName)
-                    put("status", m.status)
-                }
-                matchesArr.put(obj)
-            }
-            root.put("matches", matchesArr)
 
             val sanitizedName = tournament.name.replace("[^a-zA-Z0-9_-]".toRegex(), "_")
             val fileName = "Torneo_${sanitizedName}_TheBiG.tb"
@@ -310,10 +229,10 @@ object TheBiGBackupHelper {
         repository: TheBiGRepository
     ): Uri? = withContext(Dispatchers.IO) {
         try {
-            val jsonContent = repository.exportDatabaseToJson()
+            val jsonContent = repository.exportDatabaseToJson(context)
             val root = JSONObject(jsonContent)
             root.put("format", "THEBIG_TB_ZIP")
-            root.put("version", 7)
+            root.put("version", 9)
             root.put("type", "FULL")
 
             val allTeams = repository.getAllTeamsOnce()

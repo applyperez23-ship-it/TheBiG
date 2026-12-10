@@ -158,8 +158,9 @@ fun TournamentsScreen(
     if (showCreateDialog) {
         com.example.ui.components.CreateTournamentWizardDialog(
             availableTeams = allTeams,
+            existingTournamentNames = tournaments.map { it.name },
             onDismiss = { showCreateDialog = false },
-            onConfirm = { name, edition, type, durationMin, fee, playersCount, selectedTeamIds, ch, ru, sc, gk, homeAndAway, financialModel, awardTiming, assisterPrize, mvpPrize ->
+            onConfirm = { name, edition, type, durationMin, fee, playersCount, selectedTeamIds, ch, ru, sc, gk, homeAndAway, financialModel, awardTiming, assisterPrize, mvpPrize, regularRounds, whatsappGroupUrl ->
                 scope.launch {
                     val id = viewModel.createTournament(
                         name = name,
@@ -179,7 +180,9 @@ fun TournamentsScreen(
                         redCardFine = 10.0,
                         minMatchesGk = 2,
                         financialModel = financialModel,
-                        isHomeAwayEnabled = homeAndAway
+                        whatsappGroupUrl = whatsappGroupUrl,
+                        isHomeAwayEnabled = homeAndAway,
+                        regularRounds = regularRounds
                     )
                     // Enroll all selected teams
                     for (tId in selectedTeamIds) {
@@ -192,7 +195,9 @@ fun TournamentsScreen(
                             tournamentId = id,
                             tournamentType = type,
                             teams = enrolled,
-                            homeAndAway = homeAndAway
+                            homeAndAway = homeAndAway,
+                            regularRounds = regularRounds,
+                            matchDurationMinutes = durationMin
                         )
                         for (m in generatedMatches) {
                             com.example.TheBiGApp.instance.repository.saveMatch(m)

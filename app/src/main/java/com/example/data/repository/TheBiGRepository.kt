@@ -1,5 +1,7 @@
 package com.example.data.repository
 
+import android.content.Context
+import com.example.TheBiGApp
 import com.example.data.local.TheBiGDatabase
 import com.example.data.local.entity.Match
 import com.example.data.local.entity.MatchEvent
@@ -7,6 +9,7 @@ import com.example.data.local.entity.Player
 import com.example.data.local.entity.Team
 import com.example.data.local.entity.Tournament
 import com.example.data.local.entity.TournamentTeamCrossRef
+import com.example.util.TheBiGBackupHelper
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.withContext
@@ -56,18 +59,26 @@ class TheBiGRepository(private val db: TheBiGDatabase) {
     fun getCrossRefsForTournament(tournamentId: Long): Flow<List<TournamentTeamCrossRef>> =
         db.tournamentTeamDao().getCrossRefsForTournament(tournamentId)
 
+    suspend fun getCrossRefsForTournamentOnce(tournamentId: Long): List<TournamentTeamCrossRef> =
+        db.tournamentTeamDao().getCrossRefsForTournamentOnce(tournamentId)
+
     suspend fun enrollTeam(tournamentId: Long, teamId: Long, feePaid: Boolean = false) {
         db.tournamentTeamDao().insertCrossRef(
             TournamentTeamCrossRef(
                 tournamentId = tournamentId,
                 teamId = teamId,
-                feePaid = feePaid
+                feePaid = feePaid,
+                isWithdrawn = false
             )
         )
     }
 
     suspend fun removeTeamFromTournament(tournamentId: Long, teamId: Long) {
         val matches = db.matchDao().getMatchesForTournamentOnce(tournamentId)
+        if (matches.isEmpty()) {
+            db.tournamentTeamDao().removeTeamFromTournament(tournamentId, teamId)
+            return
+        }
         for (m in matches) {
             if (m.status != "FINISHED") {
                 if (m.homeTeamId == teamId) {
@@ -77,7 +88,8 @@ class TheBiGRepository(private val db: TheBiGDatabase) {
                 }
             }
         }
-        db.tournamentTeamDao().removeTeamFromTournament(tournamentId, teamId)
+        // Keep team in tournament_teams marked as withdrawn so opponents preserve their 3-0 forfeit wins and GD
+        db.tournamentTeamDao().setTeamWithdrawn(tournamentId, teamId, true)
     }
 
     suspend fun updateTournamentTeamFee(tournamentId: Long, teamId: Long, feePaid: Boolean) {
@@ -146,7 +158,7 @@ class TheBiGRepository(private val db: TheBiGDatabase) {
 
     suspend fun generateRoundRobinFixture(tournamentId: Long): List<Match> {
         val teams = db.teamDao().getTeamsForTournamentOnce(tournamentId)
-        if (teams.size < 2) return emptyList()
+        if (teams.size < 3) return emptyList()
 
         val createdMatches = mutableListOf<Match>()
         val n = teams.size
@@ -169,139 +181,129 @@ class TheBiGRepository(private val db: TheBiGDatabase) {
         return createdMatches
     }
 
-    // --- Backup & Restore via JSON ---
-    suspend fun exportTournamentToJson(tournamentId: Long): String = withContext(Dispatchers.IO) {
+    // --- Backup & Restore via JSON (Includes Base64 Shields & Player Photos) ---
+    suspend fun exportTournamentToJson(
+        tournamentId: Long,
+        context: Context = TheBiGApp.instance
+    ): String = withContext(Dispatchers.IO) {
         val root = JSONObject()
         root.put("app", "TheBiG")
-        root.put("version", 4)
+        root.put("version", 9)
         root.put("timestamp", System.currentTimeMillis())
 
         val t = db.tournamentDao().getTournamentByIdOnce(tournamentId)
         if (t != null) {
-            val tObj = JSONObject().apply {
-                put("id", t.id)
-                put("name", t.name)
-                put("edition", t.edition)
-                put("entryFee", t.entryFee)
-                put("playersPerTeam", t.playersPerTeam)
-                put("matchDurationMinutes", t.matchDurationMinutes)
-                put("status", t.status)
-                put("tournamentType", t.tournamentType)
-                put("awardTiming", t.awardTiming)
-                put("prizeChampionAmount", t.prizeChampionAmount)
-                put("prizeRunnerUpAmount", t.prizeRunnerUpAmount)
-                put("prizeTopScorerAmount", t.prizeTopScorerAmount)
-                put("prizeBestGkAmount", t.prizeBestGkAmount)
-            }
-            root.put("tournament", tObj)
+            root.put("tournament", tournamentToJson(t))
         }
 
         val teams = db.teamDao().getTeamsForTournamentOnce(tournamentId)
         val teamArr = JSONArray()
         for (team in teams) {
-            val obj = JSONObject().apply {
-                put("id", team.id)
-                put("name", team.name)
-                put("shortName", team.shortName)
-                put("shieldVectorIndex", team.shieldVectorIndex)
-                put("primaryColorHex", team.primaryColorHex)
-                put("secondaryColorHex", team.secondaryColorHex)
-                put("borderColorHex", team.borderColorHex)
-                put("jerseyPattern", team.jerseyPattern)
-                put("goalkeeperColorHex", team.goalkeeperColorHex)
-            }
-            teamArr.put(obj)
+            teamArr.put(teamToJson(team, context))
         }
         root.put("teams", teamArr)
+
+        val players = db.playerDao().getPlayersForTeamsOnce(teams.map { it.id })
+        val playerArr = JSONArray()
+        for (p in players) {
+            playerArr.put(playerToJson(p, context))
+        }
+        root.put("players", playerArr)
+
+        val crossRefs = db.tournamentTeamDao().getCrossRefsForTournamentOnce(tournamentId)
+        val crossArr = JSONArray()
+        for (cr in crossRefs) {
+            crossArr.put(JSONObject().apply {
+                put("tournamentId", cr.tournamentId)
+                put("teamId", cr.teamId)
+                put("feePaid", cr.feePaid)
+                put("isWithdrawn", cr.isWithdrawn)
+            })
+        }
+        root.put("tournamentTeams", crossArr)
 
         val matches = db.matchDao().getMatchesForTournamentOnce(tournamentId)
         val matchesArr = JSONArray()
         for (m in matches) {
-            val obj = JSONObject().apply {
-                put("id", m.id)
-                put("homeTeamId", m.homeTeamId)
-                put("awayTeamId", m.awayTeamId)
-                put("homeScore", m.homeScore)
-                put("awayScore", m.awayScore)
-                put("roundName", m.roundName)
-                put("status", m.status)
-            }
-            matchesArr.put(obj)
+            matchesArr.put(matchToJson(m))
         }
         root.put("matches", matchesArr)
+
+        val events = db.matchEventDao().getAllEventsForTournamentOnce(tournamentId)
+        val eventsArr = JSONArray()
+        for (e in events) {
+            eventsArr.put(matchEventToJson(e))
+        }
+        root.put("matchEvents", eventsArr)
 
         root.toString(2)
     }
 
-    suspend fun exportDatabaseToJson(): String = withContext(Dispatchers.IO) {
+    suspend fun exportDatabaseToJson(
+        context: Context = TheBiGApp.instance
+    ): String = withContext(Dispatchers.IO) {
         val root = JSONObject()
         root.put("app", "TheBiG")
-        root.put("version", 4)
+        root.put("version", 9)
         root.put("timestamp", System.currentTimeMillis())
 
         val tList = db.tournamentDao().getAllTournamentsOnce()
         val tArr = JSONArray()
         for (t in tList) {
-            val obj = JSONObject()
-            obj.put("id", t.id)
-            obj.put("name", t.name)
-            obj.put("edition", t.edition)
-            obj.put("entryFee", t.entryFee)
-            obj.put("playersPerTeam", t.playersPerTeam)
-            obj.put("matchDurationMinutes", t.matchDurationMinutes)
-            obj.put("status", t.status)
-            obj.put("tournamentType", t.tournamentType)
-            obj.put("awardTiming", t.awardTiming)
-            obj.put("prizeChampionAmount", t.prizeChampionAmount)
-            obj.put("prizeRunnerUpAmount", t.prizeRunnerUpAmount)
-            obj.put("prizeTopScorerAmount", t.prizeTopScorerAmount)
-            obj.put("prizeTopAssisterAmount", t.prizeTopAssisterAmount)
-            obj.put("prizeBestGkAmount", t.prizeBestGkAmount)
-            obj.put("prizeMvpAmount", t.prizeMvpAmount)
-            obj.put("yellowCardFine", t.yellowCardFine)
-            obj.put("redCardFine", t.redCardFine)
-            tArr.put(obj)
+            tArr.put(tournamentToJson(t))
         }
         root.put("tournaments", tArr)
 
         val teamList = db.teamDao().getAllTeamsOnce()
         val teamArr = JSONArray()
         for (team in teamList) {
-            val obj = JSONObject()
-            obj.put("id", team.id)
-            obj.put("name", team.name)
-            obj.put("shortName", team.shortName)
-            obj.put("shieldVectorIndex", team.shieldVectorIndex)
-            obj.put("primaryColorHex", team.primaryColorHex)
-            obj.put("secondaryColorHex", team.secondaryColorHex)
-            obj.put("borderColorHex", team.borderColorHex)
-            obj.put("jerseyPattern", team.jerseyPattern)
-            obj.put("goalkeeperColorHex", team.goalkeeperColorHex)
-            if (team.customShieldUri != null) obj.put("customShieldUri", team.customShieldUri)
-            teamArr.put(obj)
+            teamArr.put(teamToJson(team, context))
         }
         root.put("teams", teamArr)
 
         val playerList = db.playerDao().getAllPlayersOnce()
         val playerArr = JSONArray()
         for (p in playerList) {
-            val obj = JSONObject()
-            obj.put("id", p.id)
-            obj.put("teamId", p.teamId)
-            obj.put("name", p.name)
-            obj.put("dorsal", p.dorsal)
-            obj.put("isGoalkeeper", p.isGoalkeeper)
-            obj.put("isCaptain", p.isCaptain)
-            obj.put("feePaid", p.feePaid)
-            if (p.photoUri != null) obj.put("photoUri", p.photoUri)
-            playerArr.put(obj)
+            playerArr.put(playerToJson(p, context))
         }
         root.put("players", playerArr)
+
+        val crossRefs = db.tournamentTeamDao().getAllCrossRefsOnce()
+        val crossArr = JSONArray()
+        for (cr in crossRefs) {
+            crossArr.put(JSONObject().apply {
+                put("tournamentId", cr.tournamentId)
+                put("teamId", cr.teamId)
+                put("feePaid", cr.feePaid)
+                put("isWithdrawn", cr.isWithdrawn)
+            })
+        }
+        root.put("tournamentTeams", crossArr)
+
+        val matches = db.matchDao().getAllMatchesOnce()
+        val matchesArr = JSONArray()
+        for (m in matches) {
+            matchesArr.put(matchToJson(m))
+        }
+        root.put("matches", matchesArr)
+
+        val events = mutableListOf<MatchEvent>()
+        for (t in tList) {
+            events.addAll(db.matchEventDao().getAllEventsForTournamentOnce(t.id))
+        }
+        val eventsArr = JSONArray()
+        for (e in events.distinctBy { it.id }) {
+            eventsArr.put(matchEventToJson(e))
+        }
+        root.put("matchEvents", eventsArr)
 
         root.toString(2)
     }
 
-    suspend fun importDatabaseFromJson(jsonStr: String): Boolean = withContext(Dispatchers.IO) {
+    suspend fun importDatabaseFromJson(
+        jsonStr: String,
+        context: Context = TheBiGApp.instance
+    ): Boolean = withContext(Dispatchers.IO) {
         try {
             val root = JSONObject(jsonStr)
             val tArr = root.optJSONArray("tournaments") ?: JSONArray()
@@ -310,71 +312,46 @@ class TheBiGRepository(private val db: TheBiGDatabase) {
 
             for (i in 0 until tArr.length()) {
                 val obj = tArr.getJSONObject(i)
-                val t = Tournament(
-                    id = obj.optLong("id", 0),
-                    name = obj.getString("name"),
-                    edition = obj.optString("edition", "1"),
-                    entryFee = obj.optDouble("entryFee", 0.0),
-                    playersPerTeam = obj.optInt("playersPerTeam", 7),
-                    matchDurationMinutes = obj.optInt("matchDurationMinutes", 20),
-                    status = obj.optString("status", "PLANNING"),
-                    tournamentType = obj.optString("tournamentType", "LEAGUE"),
-                    awardTiming = obj.optString("awardTiming", "END_OF_LEAGUE"),
-                    prizeChampionAmount = obj.optDouble("prizeChampionAmount", 0.0),
-                    prizeRunnerUpAmount = obj.optDouble("prizeRunnerUpAmount", 0.0),
-                    prizeTopScorerAmount = obj.optDouble("prizeTopScorerAmount", 0.0),
-                    prizeTopAssisterAmount = obj.optDouble("prizeTopAssisterAmount", 0.0),
-                    prizeBestGkAmount = obj.optDouble("prizeBestGkAmount", 0.0),
-                    prizeMvpAmount = obj.optDouble("prizeMvpAmount", 0.0),
-                    yellowCardFine = obj.optDouble("yellowCardFine", 5.0),
-                    redCardFine = obj.optDouble("redCardFine", 10.0)
-                )
-                db.tournamentDao().insertTournament(t)
+                db.tournamentDao().insertTournament(jsonToTournament(obj))
+            }
+
+            val tObj = root.optJSONObject("tournament")
+            if (tObj != null) {
+                db.tournamentDao().insertTournament(jsonToTournament(tObj))
             }
 
             for (i in 0 until teamArr.length()) {
                 val obj = teamArr.getJSONObject(i)
+                val shieldUri = if (obj.has("customShieldBase64")) {
+                    TheBiGBackupHelper.base64ToFileUri(context, obj.getString("customShieldBase64"), "team_shields", "imported_shield")
+                } else if (obj.has("customShieldUri") && !obj.isNull("customShieldUri")) {
+                    obj.getString("customShieldUri")
+                } else null
+
                 val tm = Team(
                     id = obj.optLong("id", 0),
                     name = obj.getString("name"),
                     shortName = obj.optString("shortName", "BIG"),
                     shieldVectorIndex = obj.optInt("shieldVectorIndex", 0),
+                    shieldPrimaryColorHex = obj.optString("shieldPrimaryColorHex", "#F59E0B"),
                     primaryColorHex = obj.optString("primaryColorHex", "#F59E0B"),
                     secondaryColorHex = obj.optString("secondaryColorHex", "#0F172A"),
                     borderColorHex = obj.optString("borderColorHex", "#FFFFFF"),
                     jerseyPattern = obj.optString("jerseyPattern", "SOLID"),
                     goalkeeperColorHex = obj.optString("goalkeeperColorHex", "#10B981"),
-                    customShieldUri = if (obj.has("customShieldUri")) obj.getString("customShieldUri") else null
+                    customShieldUri = shieldUri
                 )
                 db.teamDao().insertTeam(tm)
             }
 
-            val tObj = root.optJSONObject("tournament")
-            if (tObj != null) {
-                val t = Tournament(
-                    id = tObj.optLong("id", 0),
-                    name = tObj.getString("name"),
-                    edition = tObj.optString("edition", "1"),
-                    entryFee = tObj.optDouble("entryFee", 0.0),
-                    playersPerTeam = tObj.optInt("playersPerTeam", 7),
-                    matchDurationMinutes = tObj.optInt("matchDurationMinutes", 20),
-                    status = tObj.optString("status", "PLANNING"),
-                    tournamentType = tObj.optString("tournamentType", "LEAGUE"),
-                    awardTiming = tObj.optString("awardTiming", "END_OF_LEAGUE"),
-                    prizeChampionAmount = tObj.optDouble("prizeChampionAmount", 0.0),
-                    prizeRunnerUpAmount = tObj.optDouble("prizeRunnerUpAmount", 0.0),
-                    prizeTopScorerAmount = tObj.optDouble("prizeTopScorerAmount", 0.0),
-                    prizeTopAssisterAmount = tObj.optDouble("prizeTopAssisterAmount", 0.0),
-                    prizeBestGkAmount = tObj.optDouble("prizeBestGkAmount", 0.0),
-                    prizeMvpAmount = tObj.optDouble("prizeMvpAmount", 0.0),
-                    yellowCardFine = tObj.optDouble("yellowCardFine", 5.0),
-                    redCardFine = tObj.optDouble("redCardFine", 10.0)
-                )
-                db.tournamentDao().insertTournament(t)
-            }
-
             for (i in 0 until playerArr.length()) {
                 val obj = playerArr.getJSONObject(i)
+                val photoUri = if (obj.has("photoBase64")) {
+                    TheBiGBackupHelper.base64ToFileUri(context, obj.getString("photoBase64"), "player_photos", "imported_player")
+                } else if (obj.has("photoUri") && !obj.isNull("photoUri")) {
+                    obj.getString("photoUri")
+                } else null
+
                 val p = Player(
                     id = obj.optLong("id", 0),
                     teamId = obj.getLong("teamId"),
@@ -383,9 +360,34 @@ class TheBiGRepository(private val db: TheBiGDatabase) {
                     isGoalkeeper = obj.optBoolean("isGoalkeeper", false),
                     isCaptain = obj.optBoolean("isCaptain", false),
                     feePaid = obj.optBoolean("feePaid", false),
-                    photoUri = if (obj.has("photoUri")) obj.getString("photoUri") else null
+                    photoUri = photoUri
                 )
                 db.playerDao().insertPlayer(p)
+            }
+
+            val crossArr = root.optJSONArray("tournamentTeams")
+            if (crossArr != null) {
+                for (i in 0 until crossArr.length()) {
+                    val crObj = crossArr.getJSONObject(i)
+                    db.tournamentTeamDao().insertCrossRef(
+                        TournamentTeamCrossRef(
+                            tournamentId = crObj.getLong("tournamentId"),
+                            teamId = crObj.getLong("teamId"),
+                            feePaid = crObj.optBoolean("feePaid", false),
+                            isWithdrawn = crObj.optBoolean("isWithdrawn", false)
+                        )
+                    )
+                }
+            } else if (tObj != null) {
+                val tId = tObj.optLong("id", 0)
+                for (i in 0 until teamArr.length()) {
+                    val tmId = teamArr.getJSONObject(i).optLong("id", 0)
+                    if (tId > 0 && tmId > 0) {
+                        db.tournamentTeamDao().insertCrossRef(
+                            TournamentTeamCrossRef(tournamentId = tId, teamId = tmId, feePaid = true)
+                        )
+                    }
+                }
             }
 
             val matchArr = root.optJSONArray("matches")
@@ -394,42 +396,154 @@ class TheBiGRepository(private val db: TheBiGDatabase) {
                     val obj = matchArr.getJSONObject(i)
                     val m = Match(
                         id = obj.optLong("id", 0),
-                        tournamentId = obj.optLong("tournamentId", if (tObj != null) tObj.optLong("id", 0) else 0),
+                        tournamentId = obj.optLong("tournamentId", tObj?.optLong("id", 0) ?: 0),
                         homeTeamId = obj.getLong("homeTeamId"),
                         awayTeamId = obj.getLong("awayTeamId"),
                         homeScore = obj.optInt("homeScore", 0),
                         awayScore = obj.optInt("awayScore", 0),
-                        homePenalties = if (obj.has("homePenalties")) obj.getInt("homePenalties") else null,
-                        awayPenalties = if (obj.has("awayPenalties")) obj.getInt("awayPenalties") else null,
+                        homePenalties = if (obj.has("homePenalties") && !obj.isNull("homePenalties")) obj.getInt("homePenalties") else null,
+                        awayPenalties = if (obj.has("awayPenalties") && !obj.isNull("awayPenalties")) obj.getInt("awayPenalties") else null,
                         roundName = obj.optString("roundName", "Jornada 1"),
-                        status = obj.optString("status", "SCHEDULED")
+                        status = obj.optString("status", "SCHEDULED"),
+                        elapsedSeconds = obj.optInt("elapsedSeconds", 0)
                     )
                     db.matchDao().insertMatch(m)
                 }
             }
 
-            if (tObj != null) {
-                val tId = tObj.optLong("id", 0)
-                for (i in 0 until teamArr.length()) {
-                    val tmObj = teamArr.getJSONObject(i)
-                    val tmId = tmObj.optLong("id", 0)
-                    if (tId > 0 && tmId > 0) {
-                        db.tournamentTeamDao().insertCrossRef(
-                            TournamentTeamCrossRef(
-                                tournamentId = tId,
-                                teamId = tmId,
-                                feePaid = true
-                            )
+            val eventsArr = root.optJSONArray("matchEvents")
+            if (eventsArr != null) {
+                for (i in 0 until eventsArr.length()) {
+                    val obj = eventsArr.getJSONObject(i)
+                    db.matchEventDao().insertEvent(
+                        MatchEvent(
+                            id = obj.optLong("id", 0),
+                            matchId = obj.getLong("matchId"),
+                            tournamentId = obj.getLong("tournamentId"),
+                            teamId = obj.getLong("teamId"),
+                            playerId = if (obj.has("playerId") && !obj.isNull("playerId")) obj.getLong("playerId") else null,
+                            assistPlayerId = if (obj.has("assistPlayerId") && !obj.isNull("assistPlayerId")) obj.getLong("assistPlayerId") else null,
+                            eventType = obj.getString("eventType"),
+                            minute = obj.optInt("minute", 0)
                         )
-                    }
+                    )
                 }
             }
 
             true
-
         } catch (e: Exception) {
             e.printStackTrace()
             false
         }
+    }
+
+    private fun tournamentToJson(t: Tournament) = JSONObject().apply {
+        put("id", t.id)
+        put("name", t.name)
+        put("edition", t.edition)
+        put("entryFee", t.entryFee)
+        put("playersPerTeam", t.playersPerTeam)
+        put("matchDurationMinutes", t.matchDurationMinutes)
+        put("status", t.status)
+        put("tournamentType", t.tournamentType)
+        put("awardTiming", t.awardTiming)
+        put("financialModel", t.financialModel)
+        put("isHomeAwayEnabled", t.isHomeAwayEnabled)
+        put("regularRounds", t.regularRounds)
+        put("whatsappGroupUrl", t.whatsappGroupUrl)
+        put("championTeamId", t.championTeamId)
+        put("runnerUpTeamId", t.runnerUpTeamId)
+        put("prizeChampionAmount", t.prizeChampionAmount)
+        put("prizeRunnerUpAmount", t.prizeRunnerUpAmount)
+        put("prizeTopScorerAmount", t.prizeTopScorerAmount)
+        put("prizeTopAssisterAmount", t.prizeTopAssisterAmount)
+        put("prizeBestGkAmount", t.prizeBestGkAmount)
+        put("prizeMvpAmount", t.prizeMvpAmount)
+        put("yellowCardFine", t.yellowCardFine)
+        put("redCardFine", t.redCardFine)
+    }
+
+    private fun jsonToTournament(obj: JSONObject) = Tournament(
+        id = obj.optLong("id", 0),
+        name = obj.getString("name"),
+        edition = obj.optString("edition", "1"),
+        entryFee = obj.optDouble("entryFee", 0.0),
+        playersPerTeam = obj.optInt("playersPerTeam", 7),
+        matchDurationMinutes = obj.optInt("matchDurationMinutes", 20),
+        status = obj.optString("status", "PLANNING"),
+        tournamentType = obj.optString("tournamentType", "LEAGUE"),
+        awardTiming = obj.optString("awardTiming", "END_OF_LEAGUE"),
+        financialModel = obj.optString("financialModel", "BY_TEAM"),
+        isHomeAwayEnabled = obj.optBoolean("isHomeAwayEnabled", false),
+        regularRounds = obj.optInt("regularRounds", 3).coerceAtLeast(3),
+        whatsappGroupUrl = if (obj.has("whatsappGroupUrl") && !obj.isNull("whatsappGroupUrl")) obj.getString("whatsappGroupUrl") else null,
+        championTeamId = if (obj.has("championTeamId") && !obj.isNull("championTeamId")) obj.getLong("championTeamId") else null,
+        runnerUpTeamId = if (obj.has("runnerUpTeamId") && !obj.isNull("runnerUpTeamId")) obj.getLong("runnerUpTeamId") else null,
+        prizeChampionAmount = obj.optDouble("prizeChampionAmount", 0.0),
+        prizeRunnerUpAmount = obj.optDouble("prizeRunnerUpAmount", 0.0),
+        prizeTopScorerAmount = obj.optDouble("prizeTopScorerAmount", 0.0),
+        prizeTopAssisterAmount = obj.optDouble("prizeTopAssisterAmount", 0.0),
+        prizeBestGkAmount = obj.optDouble("prizeBestGkAmount", 0.0),
+        prizeMvpAmount = obj.optDouble("prizeMvpAmount", 0.0),
+        yellowCardFine = obj.optDouble("yellowCardFine", 5.0),
+        redCardFine = obj.optDouble("redCardFine", 10.0)
+    )
+
+    private fun teamToJson(team: Team, context: Context) = JSONObject().apply {
+        put("id", team.id)
+        put("name", team.name)
+        put("shortName", team.shortName)
+        put("shieldVectorIndex", team.shieldVectorIndex)
+        put("shieldPrimaryColorHex", team.shieldPrimaryColorHex)
+        put("primaryColorHex", team.primaryColorHex)
+        put("secondaryColorHex", team.secondaryColorHex)
+        put("borderColorHex", team.borderColorHex)
+        put("jerseyPattern", team.jerseyPattern)
+        put("goalkeeperColorHex", team.goalkeeperColorHex)
+        if (team.customShieldUri != null) {
+            put("customShieldUri", team.customShieldUri)
+            val b64 = TheBiGBackupHelper.fileOrUriToBase64(context, team.customShieldUri)
+            if (b64 != null) put("customShieldBase64", b64)
+        }
+    }
+
+    private fun playerToJson(p: Player, context: Context) = JSONObject().apply {
+        put("id", p.id)
+        put("teamId", p.teamId)
+        put("name", p.name)
+        put("dorsal", p.dorsal)
+        put("isGoalkeeper", p.isGoalkeeper)
+        put("isCaptain", p.isCaptain)
+        put("feePaid", p.feePaid)
+        if (p.photoUri != null) {
+            put("photoUri", p.photoUri)
+            val b64 = TheBiGBackupHelper.fileOrUriToBase64(context, p.photoUri)
+            if (b64 != null) put("photoBase64", b64)
+        }
+    }
+
+    private fun matchToJson(m: Match) = JSONObject().apply {
+        put("id", m.id)
+        put("tournamentId", m.tournamentId)
+        put("homeTeamId", m.homeTeamId)
+        put("awayTeamId", m.awayTeamId)
+        put("homeScore", m.homeScore)
+        put("awayScore", m.awayScore)
+        if (m.homePenalties != null) put("homePenalties", m.homePenalties)
+        if (m.awayPenalties != null) put("awayPenalties", m.awayPenalties)
+        put("roundName", m.roundName)
+        put("status", m.status)
+        put("elapsedSeconds", m.elapsedSeconds)
+    }
+
+    private fun matchEventToJson(e: MatchEvent) = JSONObject().apply {
+        put("id", e.id)
+        put("matchId", e.matchId)
+        put("tournamentId", e.tournamentId)
+        put("teamId", e.teamId)
+        if (e.playerId != null) put("playerId", e.playerId)
+        if (e.assistPlayerId != null) put("assistPlayerId", e.assistPlayerId)
+        put("eventType", e.eventType)
+        put("minute", e.minute)
     }
 }

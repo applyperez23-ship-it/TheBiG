@@ -1,39 +1,58 @@
 package com.example.ui.screens
 
+import android.content.Context
 import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.graphics.Color as AndroidColor
+import android.graphics.LinearGradient
+import android.graphics.Paint
+import android.graphics.Rect
+import android.graphics.RectF
+import android.graphics.Shader
+import android.graphics.Typeface
 import android.net.Uri
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.AutoFixHigh
 import androidx.compose.material.icons.filled.EmojiEvents
+import androidx.compose.material.icons.filled.OpenWith
 import androidx.compose.material.icons.filled.Photo
+import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
@@ -41,23 +60,38 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Slider
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ColorFilter
+import androidx.compose.ui.graphics.ColorMatrix
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.TheBiGApp
@@ -67,19 +101,30 @@ import com.example.data.local.entity.Tournament
 import com.example.domain.rules.AssisterStat
 import com.example.domain.rules.GoalkeeperStat
 import com.example.domain.rules.ScorerStat
+import com.example.ui.components.ExportSaveOrShareDialog
 import com.example.util.ChampionAwardInfo
 import com.example.util.ChampionStudioHelper
 import com.example.util.GraphicCardGenerator
-import com.example.util.ImageEnhancer
+import com.example.util.TeamCrestHelper
 import com.example.util.TeamCrestView
-import androidx.compose.foundation.gestures.detectTransformGestures
-import androidx.compose.runtime.mutableFloatStateOf
-import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.input.pointer.pointerInput
+import com.example.util.TeamJerseyView
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlin.math.roundToInt
+
+private enum class FreeCanvasElement(val label: String) {
+    BACKGROUND("Fondo"),
+    CREST("Escudo"),
+    TITLE("Título"),
+    ROSTER("Plantilla")
+}
+
+private data class ElementTransform(
+    val offsetXRatio: Float = 0f,
+    val offsetYRatio: Float = 0f,
+    val scale: Float = 1f
+)
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -94,65 +139,88 @@ fun ChampionPhotoStudioScreen(
 ) {
     BackHandler { onBack() }
     val context = LocalContext.current
+    val density = LocalDensity.current
     val app = TheBiGApp.instance
     val scope = rememberCoroutineScope()
 
     var players by remember { mutableStateOf(teamPlayers) }
     var customPhotoBitmap by remember { mutableStateOf<Bitmap?>(null) }
-    var isEnhancedWithAi by remember { mutableStateOf(false) }
+    var isVibrantFilter by remember { mutableStateOf(false) }
     var selectedDesignMode by remember { mutableStateOf(GraphicCardGenerator.ChampionDesignMode.CENTERED_CONTAINED) }
-    var generatedCardBitmap by remember { mutableStateOf<Bitmap?>(null) }
-    var isGenerating by remember { mutableStateOf(false) }
+    var isDecodingPhoto by remember { mutableStateOf(false) }
+    var exportBitmap by remember { mutableStateOf<Bitmap?>(null) }
+
+    // Mode 3 Free-Canvas independent element transforms
+    var selectedElement by remember { mutableStateOf(FreeCanvasElement.CREST) }
+    var bgTransform by remember { mutableStateOf(ElementTransform(0f, 0f, 1f)) }
+    var crestTransform by remember { mutableStateOf(ElementTransform(0f, -0.26f, 1f)) }
+    var titleTransform by remember { mutableStateOf(ElementTransform(0f, -0.02f, 1f)) }
+    var rosterTransform by remember { mutableStateOf(ElementTransform(0f, 0.25f, 1f)) }
 
     LaunchedEffect(championTeam.id, teamPlayers) {
-        if (teamPlayers.isNotEmpty()) {
-            players = teamPlayers
+        players = if (teamPlayers.isNotEmpty()) {
+            teamPlayers
         } else {
-            players = app.repository.getPlayersForTeamOnce(championTeam.id)
+            withContext(Dispatchers.IO) { app.repository.getPlayersForTeamOnce(championTeam.id) }
         }
     }
 
-    // Photo picker launcher (using Android GetContent contract with safe sampled decoding)
     val photoPickerLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.GetContent()
+        contract = ActivityResultContracts.PickVisualMedia()
     ) { uri: Uri? ->
         uri?.let { selectedUri ->
             scope.launch {
-                isGenerating = true
-                try {
-                    val sampled = ChampionStudioHelper.decodeSampledBitmapFromUri(context, selectedUri, 1280, 720)
-                    customPhotoBitmap = sampled
-                    isEnhancedWithAi = false
-                } catch (e: Exception) {
-                    e.printStackTrace()
-                } finally {
-                    isGenerating = false
+                isDecodingPhoto = true
+                val decoded = ChampionStudioHelper.decodeSampledBitmapFromUri(context, selectedUri, 1200, 1200)
+                if (decoded != null) {
+                    customPhotoBitmap = decoded
                 }
+                isDecodingPhoto = false
             }
         }
     }
 
-    // Recompute generated bitmap on Dispatchers.IO when dependencies change
-    LaunchedEffect(players, customPhotoBitmap, isEnhancedWithAi, selectedDesignMode) {
-        isGenerating = true
-        withContext(Dispatchers.IO) {
-            val photoToUse = if (isEnhancedWithAi && customPhotoBitmap != null) {
-                ImageEnhancer.enhanceCrestOrPhoto(customPhotoBitmap!!)
-            } else {
-                customPhotoBitmap
-            }
+    val teamPrimaryColor = remember(championTeam.primaryColorHex) {
+        TeamCrestHelper.parseColor(championTeam.primaryColorHex, Color(0xFFF59E0B))
+    }
+    val teamSecondaryColor = remember(championTeam.secondaryColorHex) {
+        TeamCrestHelper.parseColor(championTeam.secondaryColorHex, Color(0xFF0F172A))
+    }
+    val vibrantColorFilter = remember(isVibrantFilter) {
+        if (isVibrantFilter) {
+            ColorFilter.colorMatrix(ColorMatrix().apply { setToSaturation(1.22f) })
+        } else null
+    }
 
-            val card = GraphicCardGenerator.generateChampionFrameBitmap(
-                tournament = tournament,
-                championTeam = championTeam,
-                players = players,
-                customPhoto = photoToUse,
-                designMode = selectedDesignMode
-            )
-            withContext(Dispatchers.Main) {
-                generatedCardBitmap = card
-                isGenerating = false
+    fun triggerExport() {
+        scope.launch {
+            val bmp = withContext(Dispatchers.IO) {
+                if (selectedDesignMode == GraphicCardGenerator.ChampionDesignMode.FULL_BACKGROUND) {
+                    renderFreeCanvasChampionBitmap(
+                        context = context,
+                        tournament = tournament,
+                        championTeam = championTeam,
+                        players = players,
+                        customPhoto = customPhotoBitmap,
+                        applyVibrantFilter = isVibrantFilter,
+                        bgTransform = bgTransform,
+                        crestTransform = crestTransform,
+                        titleTransform = titleTransform,
+                        rosterTransform = rosterTransform
+                    )
+                } else {
+                    GraphicCardGenerator.generateChampionFrameBitmap(
+                        tournament = tournament,
+                        championTeam = championTeam,
+                        players = players,
+                        customPhoto = customPhotoBitmap,
+                        designMode = selectedDesignMode,
+                        context = context,
+                        applyVibrantFilter = isVibrantFilter
+                    )
+                }
             }
+            exportBitmap = bmp
         }
     }
 
@@ -180,17 +248,10 @@ fun ChampionPhotoStudioScreen(
                 },
                 actions = {
                     IconButton(
-                        onClick = {
-                            generatedCardBitmap?.let { bmp ->
-                                GraphicCardGenerator.shareBitmap(
-                                    context = context,
-                                    bitmap = bmp,
-                                    title = "Cuadro del Campeón - ${championTeam.name} (${tournament.name})"
-                                )
-                            }
-                        }
+                        onClick = { triggerExport() },
+                        modifier = Modifier.testTag("top_export_champion_button")
                     ) {
-                        Icon(Icons.Default.Share, contentDescription = "Compartir Imagen")
+                        Icon(Icons.Default.Share, contentDescription = "Compartir o Guardar Cuadro")
                     }
                 },
                 colors = TopAppBarDefaults.topAppBarColors(
@@ -204,46 +265,49 @@ fun ChampionPhotoStudioScreen(
                 .fillMaxSize()
                 .padding(padding)
                 .verticalScroll(rememberScrollState())
-                .padding(16.dp),
-            verticalArrangement = Arrangement.spacedBy(16.dp)
+                .padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            // Champion Banner Summary
+            // Minimalist Team Jersey Header Strip
             Card(
                 modifier = Modifier.fillMaxWidth(),
                 shape = RoundedCornerShape(16.dp),
-                colors = CardDefaults.cardColors(
-                    containerColor = Color(0xFFF59E0B).copy(alpha = 0.15f)
-                )
+                colors = CardDefaults.cardColors(containerColor = teamSecondaryColor.copy(alpha = 0.16f)),
+                border = BorderStroke(1.dp, teamPrimaryColor.copy(alpha = 0.5f))
             ) {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(16.dp),
+                        .padding(12.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    TeamCrestView(team = championTeam, size = 64.dp)
-                    Spacer(modifier = Modifier.width(14.dp))
+                    TeamJerseyView(team = championTeam, isGoalkeeper = false, dorsal = 10, size = 46.dp)
+                    Spacer(modifier = Modifier.width(10.dp))
+                    TeamCrestView(team = championTeam, size = 42.dp)
+                    Spacer(modifier = Modifier.width(12.dp))
                     Column(modifier = Modifier.weight(1f)) {
                         Row(verticalAlignment = Alignment.CenterVertically) {
-                            Icon(Icons.Default.EmojiEvents, contentDescription = null, tint = Color(0xFFF59E0B), modifier = Modifier.size(18.dp))
+                            Icon(Icons.Default.EmojiEvents, contentDescription = null, tint = Color(0xFFF59E0B), modifier = Modifier.size(16.dp))
                             Spacer(modifier = Modifier.width(4.dp))
                             Text(
                                 text = "CAMPEÓN OFICIAL",
                                 color = Color(0xFFF59E0B),
                                 fontWeight = FontWeight.Black,
-                                fontSize = 12.sp
+                                fontSize = 11.sp
                             )
                         }
                         Text(
                             text = championTeam.name,
                             fontWeight = FontWeight.Bold,
-                            fontSize = 20.sp
+                            fontSize = 17.sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
                         )
                         val captain = players.firstOrNull { it.isCaptain }
                         if (captain != null) {
                             Text(
                                 text = "Capitán: ${captain.name} (#${captain.dorsal})",
-                                fontSize = 12.sp,
+                                fontSize = 11.sp,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
                         }
@@ -251,135 +315,314 @@ fun ChampionPhotoStudioScreen(
                 }
             }
 
-            // Photo and AI Graphic Enhancement Controls
-            Card(
-                modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(16.dp),
-                colors = CardDefaults.cardColors(
-                    containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f)
-                )
-            ) {
-                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Text(
-                        text = "Personalización y Filtro Gráfico",
-                        fontWeight = FontWeight.Bold,
-                        fontSize = 15.sp
+            // 3 Modes Selector & Photo Actions
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    FilterChip(
+                        selected = selectedDesignMode == GraphicCardGenerator.ChampionDesignMode.CENTERED_CONTAINED,
+                        onClick = { selectedDesignMode = GraphicCardGenerator.ChampionDesignMode.CENTERED_CONTAINED },
+                        label = { Text("1. Centrado", fontSize = 11.sp, fontWeight = FontWeight.Bold) },
+                        modifier = Modifier.weight(1f)
                     )
-                    Text(
-                        text = "Sube una foto grupal del equipo campeón para integrarla al diseño oficial con fecha de premiación (${ChampionAwardInfo.getCurrentMonthYearSpanish()}) y marca de agua TheBiG.",
-                        fontSize = 12.sp,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    FilterChip(
+                        selected = selectedDesignMode == GraphicCardGenerator.ChampionDesignMode.SPLIT_HALF,
+                        onClick = { selectedDesignMode = GraphicCardGenerator.ChampionDesignMode.SPLIT_HALF },
+                        label = { Text("2. Dividido", fontSize = 11.sp, fontWeight = FontWeight.Bold) },
+                        modifier = Modifier.weight(1f)
                     )
+                    FilterChip(
+                        selected = selectedDesignMode == GraphicCardGenerator.ChampionDesignMode.FULL_BACKGROUND,
+                        onClick = { selectedDesignMode = GraphicCardGenerator.ChampionDesignMode.FULL_BACKGROUND },
+                        label = { Text("3. Libre", fontSize = 11.sp, fontWeight = FontWeight.Bold) },
+                        modifier = Modifier.weight(1f)
+                    )
+                }
 
-                    Text("Modo de Diseño del Cuadro:", fontWeight = FontWeight.Bold, fontSize = 13.sp)
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    OutlinedButton(
+                        onClick = {
+                            photoPickerLauncher.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+                        },
+                        enabled = !isDecodingPhoto,
+                        modifier = Modifier.weight(1f),
+                        shape = RoundedCornerShape(12.dp)
                     ) {
-                        FilterChip(
-                            selected = selectedDesignMode == GraphicCardGenerator.ChampionDesignMode.CENTERED_CONTAINED,
-                            onClick = { selectedDesignMode = GraphicCardGenerator.ChampionDesignMode.CENTERED_CONTAINED },
-                            label = { Text("Centrado", fontSize = 11.sp) }
-                        )
-                        FilterChip(
-                            selected = selectedDesignMode == GraphicCardGenerator.ChampionDesignMode.SPLIT_HALF,
-                            onClick = { selectedDesignMode = GraphicCardGenerator.ChampionDesignMode.SPLIT_HALF },
-                            label = { Text("Dividido 1:1", fontSize = 11.sp) }
-                        )
-                        FilterChip(
-                            selected = selectedDesignMode == GraphicCardGenerator.ChampionDesignMode.FULL_BACKGROUND,
-                            onClick = { selectedDesignMode = GraphicCardGenerator.ChampionDesignMode.FULL_BACKGROUND },
-                            label = { Text("Fondo Total", fontSize = 11.sp) }
+                        Icon(Icons.Default.Photo, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text(
+                            text = when {
+                                isDecodingPhoto -> "Cargando..."
+                                customPhotoBitmap != null -> "Cambiar Foto"
+                                else -> "Subir Foto"
+                            },
+                            fontSize = 12.sp
                         )
                     }
 
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    Button(
+                        onClick = { isVibrantFilter = !isVibrantFilter },
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = if (isVibrantFilter) Color(0xFF10B981) else MaterialTheme.colorScheme.primary
+                        ),
+                        modifier = Modifier.weight(1f),
+                        shape = RoundedCornerShape(12.dp)
                     ) {
-                        OutlinedButton(
-                            onClick = { photoPickerLauncher.launch("image/*") },
-                            modifier = Modifier.weight(1f),
-                            shape = RoundedCornerShape(12.dp)
+                        Icon(Icons.Default.AutoFixHigh, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text(if (isVibrantFilter) "Color Vivo ✓" else "Realzar Color", fontSize = 12.sp)
+                    }
+                }
+            }
+
+            // Mode 3 Interactive Element Picker & Size Slider
+            if (selectedDesignMode == GraphicCardGenerator.ChampionDesignMode.FULL_BACKGROUND) {
+                Card(
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(14.dp),
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f))
+                ) {
+                    Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Icon(Icons.Default.Photo, contentDescription = null, modifier = Modifier.size(16.dp))
-                            Spacer(modifier = Modifier.width(6.dp))
-                            Text(if (customPhotoBitmap != null) "Cambiar Foto" else "Subir Foto", fontSize = 12.sp)
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Icon(Icons.Default.OpenWith, contentDescription = null, tint = Color(0xFFF59E0B), modifier = Modifier.size(16.dp))
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text("Edición Libre: Toca y arrastra o redimensiona", fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                            }
+                            IconButton(
+                                onClick = {
+                                    bgTransform = ElementTransform(0f, 0f, 1f)
+                                    crestTransform = ElementTransform(0f, -0.26f, 1f)
+                                    titleTransform = ElementTransform(0f, -0.02f, 1f)
+                                    rosterTransform = ElementTransform(0f, 0.25f, 1f)
+                                },
+                                modifier = Modifier.size(28.dp)
+                            ) {
+                                Icon(Icons.Default.Refresh, contentDescription = "Restablecer", modifier = Modifier.size(16.dp))
+                            }
                         }
 
-                        Button(
-                            onClick = { isEnhancedWithAi = !isEnhancedWithAi },
-                            colors = ButtonDefaults.buttonColors(
-                                containerColor = if (isEnhancedWithAi) Color(0xFF10B981) else MaterialTheme.colorScheme.primary
-                            ),
-                            modifier = Modifier.weight(1f),
-                            shape = RoundedCornerShape(12.dp)
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(4.dp)
                         ) {
-                            Icon(Icons.Default.AutoFixHigh, contentDescription = null, modifier = Modifier.size(16.dp))
-                            Spacer(modifier = Modifier.width(6.dp))
-                            Text(if (isEnhancedWithAi) "Filtro HD Activo" else "Filtro Gráfico HD", fontSize = 12.sp)
+                            FreeCanvasElement.entries.forEach { elem ->
+                                FilterChip(
+                                    selected = selectedElement == elem,
+                                    onClick = { selectedElement = elem },
+                                    label = { Text(elem.label, fontSize = 10.sp) },
+                                    modifier = Modifier.weight(1f)
+                                )
+                            }
+                        }
+
+                        val currentScale = when (selectedElement) {
+                            FreeCanvasElement.BACKGROUND -> bgTransform.scale
+                            FreeCanvasElement.CREST -> crestTransform.scale
+                            FreeCanvasElement.TITLE -> titleTransform.scale
+                            FreeCanvasElement.ROSTER -> rosterTransform.scale
+                        }
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text("Tamaño (${(currentScale * 100).roundToInt()}%):", fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Slider(
+                                value = currentScale,
+                                onValueChange = { newScale ->
+                                    when (selectedElement) {
+                                        FreeCanvasElement.BACKGROUND -> bgTransform = bgTransform.copy(scale = newScale)
+                                        FreeCanvasElement.CREST -> crestTransform = crestTransform.copy(scale = newScale)
+                                        FreeCanvasElement.TITLE -> titleTransform = titleTransform.copy(scale = newScale)
+                                        FreeCanvasElement.ROSTER -> rosterTransform = rosterTransform.copy(scale = newScale)
+                                    }
+                                },
+                                valueRange = 0.5f..2.2f,
+                                modifier = Modifier.weight(1f)
+                            )
                         }
                     }
                 }
             }
 
-            // Official Card Live Preview
-            Text(
-                text = "Vista Previa Oficial",
-                fontWeight = FontWeight.Bold,
-                fontSize = 15.sp
-            )
-
-            var previewScale by remember { mutableFloatStateOf(1f) }
-            var previewOffset by remember { mutableStateOf(Offset.Zero) }
-
-            Box(
+            // INSTANT LIVE COMPOSABLE PREVIEW (1:1 Aspect Ratio)
+            BoxWithConstraints(
                 modifier = Modifier
                     .fillMaxWidth()
                     .aspectRatio(1f)
-                    .border(2.dp, Color(0xFFF59E0B), RoundedCornerShape(16.dp))
-                    .background(Color.Black, RoundedCornerShape(16.dp))
-                    .pointerInput(selectedDesignMode) {
-                        if (selectedDesignMode == GraphicCardGenerator.ChampionDesignMode.FULL_BACKGROUND) {
-                            detectTransformGestures { _, pan, zoom, _ ->
-                                previewScale = (previewScale * zoom).coerceIn(0.8f, 4f)
-                                previewOffset += pan
-                            }
-                        }
-                    },
-                contentAlignment = Alignment.Center
+                    .clip(RoundedCornerShape(18.dp))
+                    .background(
+                        Brush.linearGradient(
+                            colors = listOf(Color(0xFF090D16), teamSecondaryColor.copy(alpha = 0.85f), Color(0xFF0F172A))
+                        )
+                    )
+                    .border(2.5.dp, teamPrimaryColor, RoundedCornerShape(18.dp))
             ) {
-                if (isGenerating) {
-                    CircularProgressIndicator(color = Color(0xFFF59E0B))
-                } else {
-                    generatedCardBitmap?.let { bmp ->
-                        Image(
-                            bitmap = bmp.asImageBitmap(),
-                            contentDescription = "Tarjeta de Campeón Oficial",
+                val framePx = with(density) { maxWidth.toPx() }
+
+                when (selectedDesignMode) {
+                    GraphicCardGenerator.ChampionDesignMode.CENTERED_CONTAINED -> {
+                        CenteredChampionPreview(
+                            tournament = tournament,
+                            team = championTeam,
+                            players = players,
+                            customPhoto = customPhotoBitmap,
+                            colorFilter = vibrantColorFilter,
+                            accentColor = teamPrimaryColor
+                        )
+                    }
+                    GraphicCardGenerator.ChampionDesignMode.SPLIT_HALF -> {
+                        SplitChampionPreview(
+                            tournament = tournament,
+                            team = championTeam,
+                            players = players,
+                            customPhoto = customPhotoBitmap,
+                            colorFilter = vibrantColorFilter,
+                            accentColor = teamPrimaryColor
+                        )
+                    }
+                    GraphicCardGenerator.ChampionDesignMode.FULL_BACKGROUND -> {
+                        // Interactive Free-Canvas Layer 1: Background Photo
+                        Box(
                             modifier = Modifier
                                 .fillMaxSize()
-                                .graphicsLayer(
-                                    scaleX = if (selectedDesignMode == GraphicCardGenerator.ChampionDesignMode.FULL_BACKGROUND) previewScale else 1f,
-                                    scaleY = if (selectedDesignMode == GraphicCardGenerator.ChampionDesignMode.FULL_BACKGROUND) previewScale else 1f,
-                                    translationX = if (selectedDesignMode == GraphicCardGenerator.ChampionDesignMode.FULL_BACKGROUND) previewOffset.x else 0f,
-                                    translationY = if (selectedDesignMode == GraphicCardGenerator.ChampionDesignMode.FULL_BACKGROUND) previewOffset.y else 0f
+                                .pointerInput(selectedElement) {
+                                    if (selectedElement == FreeCanvasElement.BACKGROUND) {
+                                        detectTransformGestures { _, pan, zoom, _ ->
+                                            bgTransform = bgTransform.copy(
+                                                offsetXRatio = (bgTransform.offsetXRatio + pan.x / framePx).coerceIn(-0.45f, 0.45f),
+                                                offsetYRatio = (bgTransform.offsetYRatio + pan.y / framePx).coerceIn(-0.45f, 0.45f),
+                                                scale = (bgTransform.scale * zoom).coerceIn(0.6f, 3f)
+                                            )
+                                        }
+                                    }
+                                }
+                        ) {
+                            customPhotoBitmap?.let { bmp ->
+                                Image(
+                                    bitmap = bmp.asImageBitmap(),
+                                    contentDescription = "Foto Fondo Campeón",
+                                    contentScale = ContentScale.Crop,
+                                    colorFilter = vibrantColorFilter,
+                                    modifier = Modifier
+                                        .fillMaxSize()
+                                        .graphicsLayer(
+                                            scaleX = bgTransform.scale,
+                                            scaleY = bgTransform.scale,
+                                            translationX = bgTransform.offsetXRatio * framePx,
+                                            translationY = bgTransform.offsetYRatio * framePx
+                                        )
                                 )
+                                // Light top/bottom gradient so photo stays bright and crisp
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxSize()
+                                        .background(
+                                            Brush.verticalGradient(
+                                                colors = listOf(
+                                                    Color(0xFF090D16).copy(alpha = 0.55f),
+                                                    Color.Transparent,
+                                                    Color(0xFF090D16).copy(alpha = 0.65f)
+                                                )
+                                            )
+                                        )
+                                )
+                            }
+                        }
+
+                        // Layer 2: Draggable & Resizable Crest + Jersey Badge
+                        FreeCanvasDraggableItem(
+                            transform = crestTransform,
+                            framePx = framePx,
+                            isSelected = selectedElement == FreeCanvasElement.CREST,
+                            onSelect = { selectedElement = FreeCanvasElement.CREST },
+                            onUpdate = { crestTransform = it }
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                modifier = Modifier.padding(6.dp)
+                            ) {
+                                TeamCrestView(team = championTeam, size = 62.dp)
+                                TeamJerseyView(team = championTeam, isGoalkeeper = false, dorsal = 10, size = 54.dp)
+                            }
+                        }
+
+                        // Layer 3: Draggable & Resizable Title Block
+                        FreeCanvasDraggableItem(
+                            transform = titleTransform,
+                            framePx = framePx,
+                            isSelected = selectedElement == FreeCanvasElement.TITLE,
+                            onSelect = { selectedElement = FreeCanvasElement.TITLE },
+                            onUpdate = { titleTransform = it }
+                        ) {
+                            Surface(
+                                shape = RoundedCornerShape(12.dp),
+                                color = Color(0xFF090D16).copy(alpha = 0.72f),
+                                border = BorderStroke(1.dp, teamPrimaryColor)
+                            ) {
+                                Column(
+                                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp),
+                                    horizontalAlignment = Alignment.CenterHorizontally
+                                ) {
+                                    Text(
+                                        text = "CAMPEÓN • ${tournament.name.uppercase()}",
+                                        fontSize = 9.sp,
+                                        fontWeight = FontWeight.Black,
+                                        color = Color(0xFFF59E0B)
+                                    )
+                                    Text(
+                                        text = championTeam.name.uppercase(),
+                                        fontSize = 16.sp,
+                                        fontWeight = FontWeight.Black,
+                                        color = Color.White,
+                                        maxLines = 1
+                                    )
+                                }
+                            }
+                        }
+
+                        // Layer 4: Draggable & Resizable Squad Roster
+                        FreeCanvasDraggableItem(
+                            transform = rosterTransform,
+                            framePx = framePx,
+                            isSelected = selectedElement == FreeCanvasElement.ROSTER,
+                            onSelect = { selectedElement = FreeCanvasElement.ROSTER },
+                            onUpdate = { rosterTransform = it }
+                        ) {
+                            Surface(
+                                shape = RoundedCornerShape(12.dp),
+                                color = Color(0xFF090D16).copy(alpha = 0.78f),
+                                border = BorderStroke(1.dp, Color.White.copy(alpha = 0.25f))
+                            ) {
+                                CompactTwoColumnRoster(players = players, modifier = Modifier.padding(10.dp))
+                            }
+                        }
+
+                        // Footer watermark
+                        Text(
+                            text = "TheBiG • ${ChampionAwardInfo.getCurrentMonthYearSpanish()}",
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = Color(0xFFF59E0B),
+                            modifier = Modifier
+                                .align(Alignment.BottomCenter)
+                                .padding(bottom = 8.dp)
                         )
                     }
                 }
             }
 
-            // Export & Share Button
+            // Export & Share Action
             Button(
-                onClick = {
-                    generatedCardBitmap?.let { bmp ->
-                        GraphicCardGenerator.shareBitmap(
-                            context = context,
-                            bitmap = bmp,
-                            title = "Cuadro del Campeón Oficial - ${championTeam.name}"
-                        )
-                    }
-                },
+                onClick = { triggerExport() },
                 colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.primary),
                 modifier = Modifier
                     .fillMaxWidth()
@@ -389,8 +632,419 @@ fun ChampionPhotoStudioScreen(
             ) {
                 Icon(Icons.Default.Share, contentDescription = null)
                 Spacer(modifier = Modifier.width(8.dp))
-                Text("Compartir Imagen del Campeón", fontWeight = FontWeight.Bold, fontSize = 14.sp)
+                Text("Compartir / Guardar Cuadro HD", fontWeight = FontWeight.Bold, fontSize = 14.sp)
             }
         }
     }
+
+    exportBitmap?.let { bmp ->
+        ExportSaveOrShareDialog(
+            title = "Cuadro del Campeón",
+            fileName = "Campeon_${championTeam.shortName}_${tournament.name.replace(" ", "_")}.png",
+            bitmap = bmp,
+            onDismiss = { exportBitmap = null }
+        )
+    }
+}
+
+@Composable
+private fun CenteredChampionPreview(
+    tournament: Tournament,
+    team: Team,
+    players: List<Player>,
+    customPhoto: Bitmap?,
+    colorFilter: ColorFilter?,
+    accentColor: Color
+) {
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .padding(16.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.SpaceBetween
+    ) {
+        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+            Text("★ CAMPEÓN OFICIAL ★", fontSize = 11.sp, fontWeight = FontWeight.Black, color = Color(0xFFF59E0B))
+            Text(
+                text = tournament.name.uppercase(),
+                fontSize = 15.sp,
+                fontWeight = FontWeight.Black,
+                color = Color.White,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+            Text("EDICIÓN ${tournament.edition.uppercase()}", fontSize = 9.sp, color = Color(0xFFCBD5E1))
+        }
+
+        Box(contentAlignment = Alignment.Center) {
+            if (customPhoto != null) {
+                Image(
+                    bitmap = customPhoto.asImageBitmap(),
+                    contentDescription = "Foto Equipo Campeón",
+                    contentScale = ContentScale.Crop,
+                    colorFilter = colorFilter,
+                    modifier = Modifier
+                        .size(width = 140.dp, height = 104.dp)
+                        .clip(RoundedCornerShape(14.dp))
+                        .border(2.dp, accentColor, RoundedCornerShape(14.dp))
+                )
+                Box(modifier = Modifier.align(Alignment.BottomEnd).offset(x = 8.dp, y = 8.dp)) {
+                    TeamCrestView(team = team, size = 34.dp)
+                }
+            } else {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    TeamCrestView(team = team, size = 76.dp)
+                    TeamJerseyView(team = team, isGoalkeeper = false, dorsal = 10, size = 66.dp)
+                }
+            }
+        }
+
+        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+            Text(
+                text = team.name.uppercase(),
+                fontSize = 16.sp,
+                fontWeight = FontWeight.Black,
+                color = Color(0xFFF59E0B),
+                maxLines = 1
+            )
+            Spacer(modifier = Modifier.height(6.dp))
+            CompactTwoColumnRoster(players = players)
+        }
+
+        Text(
+            text = "TheBiG • ${ChampionAwardInfo.getCurrentMonthYearSpanish()}",
+            fontSize = 10.sp,
+            fontWeight = FontWeight.Bold,
+            color = Color(0xFFF59E0B)
+        )
+    }
+}
+
+@Composable
+private fun SplitChampionPreview(
+    tournament: Tournament,
+    team: Team,
+    players: List<Player>,
+    customPhoto: Bitmap?,
+    colorFilter: ColorFilter?,
+    accentColor: Color
+) {
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .padding(14.dp),
+        verticalArrangement = Arrangement.SpaceBetween
+    ) {
+        Column(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalAlignment = Alignment.CenterHorizontally
+        ) {
+            Text("★ CAMPEÓN OFICIAL ★", fontSize = 10.sp, fontWeight = FontWeight.Black, color = Color(0xFFF59E0B))
+            Text(tournament.name.uppercase(), fontSize = 14.sp, fontWeight = FontWeight.Black, color = Color.White, maxLines = 1)
+        }
+
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .weight(1f)
+                .padding(vertical = 8.dp),
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Box(
+                modifier = Modifier
+                    .weight(0.48f)
+                    .fillMaxHeight(),
+                contentAlignment = Alignment.Center
+            ) {
+                if (customPhoto != null) {
+                    Image(
+                        bitmap = customPhoto.asImageBitmap(),
+                        contentDescription = "Foto Campeón",
+                        contentScale = ContentScale.Crop,
+                        colorFilter = colorFilter,
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .clip(RoundedCornerShape(14.dp))
+                            .border(2.dp, accentColor, RoundedCornerShape(14.dp))
+                    )
+                } else {
+                    Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        TeamCrestView(team = team, size = 76.dp)
+                        TeamJerseyView(team = team, isGoalkeeper = false, dorsal = 10, size = 60.dp)
+                    }
+                }
+            }
+
+            Column(
+                modifier = Modifier
+                    .weight(0.52f)
+                    .fillMaxHeight(),
+                verticalArrangement = Arrangement.Center
+            ) {
+                Text(
+                    text = team.name.uppercase(),
+                    fontSize = 14.sp,
+                    fontWeight = FontWeight.Black,
+                    color = accentColor,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Text("PLANTILLA CAMPEONA", fontSize = 9.sp, fontWeight = FontWeight.Bold, color = Color.White)
+                Spacer(modifier = Modifier.height(6.dp))
+                players.take(10).forEach { p ->
+                    Text(
+                        text = "#${p.dorsal} ${p.name}${if (p.isCaptain) " (C)" else ""}",
+                        fontSize = 9.sp,
+                        fontWeight = if (p.isCaptain) FontWeight.Bold else FontWeight.Normal,
+                        color = if (p.isCaptain) Color(0xFFF59E0B) else Color(0xFFF8FAFC),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
+        }
+
+        Text(
+            text = "TheBiG • ${ChampionAwardInfo.getCurrentMonthYearSpanish()}",
+            fontSize = 10.sp,
+            fontWeight = FontWeight.Bold,
+            color = Color(0xFFF59E0B),
+            modifier = Modifier.align(Alignment.CenterHorizontally)
+        )
+    }
+}
+
+@Composable
+private fun CompactTwoColumnRoster(players: List<Player>, modifier: Modifier = Modifier) {
+    val shown = players.take(10)
+    val half = (shown.size + 1) / 2
+    Row(
+        modifier = modifier.fillMaxWidth(0.9f),
+        horizontalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            shown.take(half).forEach { p ->
+                Text(
+                    text = "#${p.dorsal} ${p.name}${if (p.isCaptain) " (C)" else ""}",
+                    fontSize = 9.sp,
+                    fontWeight = if (p.isCaptain) FontWeight.Bold else FontWeight.Normal,
+                    color = if (p.isCaptain) Color(0xFFF59E0B) else Color(0xFFF8FAFC),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+        }
+        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            shown.drop(half).forEach { p ->
+                Text(
+                    text = "#${p.dorsal} ${p.name}${if (p.isCaptain) " (C)" else ""}",
+                    fontSize = 9.sp,
+                    fontWeight = if (p.isCaptain) FontWeight.Bold else FontWeight.Normal,
+                    color = if (p.isCaptain) Color(0xFFF59E0B) else Color(0xFFF8FAFC),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun FreeCanvasDraggableItem(
+    transform: ElementTransform,
+    framePx: Float,
+    isSelected: Boolean,
+    onSelect: () -> Unit,
+    onUpdate: (ElementTransform) -> Unit,
+    content: @Composable () -> Unit
+) {
+    Box(
+        modifier = Modifier.fillMaxSize(),
+        contentAlignment = Alignment.Center
+    ) {
+        Box(
+            modifier = Modifier
+                .offset {
+                    IntOffset(
+                        (transform.offsetXRatio * framePx).roundToInt(),
+                        (transform.offsetYRatio * framePx).roundToInt()
+                    )
+                }
+                .graphicsLayer(scaleX = transform.scale, scaleY = transform.scale)
+                .border(
+                    width = if (isSelected) 1.5.dp else 0.dp,
+                    color = if (isSelected) Color(0xFFF59E0B) else Color.Transparent,
+                    shape = RoundedCornerShape(10.dp)
+                )
+                .pointerInput(transform) {
+                    detectDragGestures(
+                        onDragStart = { onSelect() },
+                        onDrag = { change, dragAmount ->
+                            change.consume()
+                            onUpdate(
+                                transform.copy(
+                                    offsetXRatio = (transform.offsetXRatio + dragAmount.x / framePx).coerceIn(-0.42f, 0.42f),
+                                    offsetYRatio = (transform.offsetYRatio + dragAmount.y / framePx).coerceIn(-0.42f, 0.42f)
+                                )
+                            )
+                        }
+                    )
+                }
+                .clickable { onSelect() }
+        ) {
+            content()
+        }
+    }
+}
+
+/**
+ * Renders the Mode 3 free-canvas layout onto an exact 1080x1080 bitmap preserving user positions & scales.
+ */
+private fun renderFreeCanvasChampionBitmap(
+    context: Context,
+    tournament: Tournament,
+    championTeam: Team,
+    players: List<Player>,
+    customPhoto: Bitmap?,
+    applyVibrantFilter: Boolean,
+    bgTransform: ElementTransform,
+    crestTransform: ElementTransform,
+    titleTransform: ElementTransform,
+    rosterTransform: ElementTransform
+): Bitmap {
+    val size = 1080
+    val bitmap = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
+    val canvas = Canvas(bitmap)
+
+    val teamPrimary = try { AndroidColor.parseColor(championTeam.primaryColorHex) } catch (_: Exception) { AndroidColor.parseColor("#F59E0B") }
+    val teamSecondary = try { AndroidColor.parseColor(championTeam.secondaryColorHex) } catch (_: Exception) { AndroidColor.parseColor("#0F172A") }
+
+    val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        shader = LinearGradient(
+            0f, 0f, size.toFloat(), size.toFloat(),
+            intArrayOf(AndroidColor.parseColor("#090D16"), teamSecondary, AndroidColor.parseColor("#0F172A")),
+            null,
+            Shader.TileMode.CLAMP
+        )
+    }
+    canvas.drawRect(0f, 0f, size.toFloat(), size.toFloat(), bgPaint)
+
+    if (customPhoto != null) {
+        val photoPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
+        if (applyVibrantFilter) {
+            val cm = android.graphics.ColorMatrix().apply { setSaturation(1.22f) }
+            photoPaint.colorFilter = android.graphics.ColorMatrixColorFilter(cm)
+        }
+        canvas.save()
+        val cx = size / 2f + bgTransform.offsetXRatio * size
+        val cy = size / 2f + bgTransform.offsetYRatio * size
+        canvas.translate(cx, cy)
+        canvas.scale(bgTransform.scale, bgTransform.scale)
+        val srcRatio = customPhoto.width.toFloat() / customPhoto.height.coerceAtLeast(1)
+        val dstSize = size.toFloat()
+        val drawRect = if (srcRatio > 1f) {
+            val w = dstSize * srcRatio
+            RectF(-w / 2f, -dstSize / 2f, w / 2f, dstSize / 2f)
+        } else {
+            val h = dstSize / srcRatio
+            RectF(-dstSize / 2f, -h / 2f, dstSize / 2f, h / 2f)
+        }
+        canvas.drawBitmap(customPhoto, null, drawRect, photoPaint)
+        canvas.restore()
+
+        val scrim = Paint().apply {
+            shader = LinearGradient(
+                0f, 0f, 0f, size.toFloat(),
+                intArrayOf(AndroidColor.argb(140, 9, 13, 22), AndroidColor.argb(15, 9, 13, 22), AndroidColor.argb(165, 9, 13, 22)),
+                floatArrayOf(0f, 0.45f, 1f),
+                Shader.TileMode.CLAMP
+            )
+        }
+        canvas.drawRect(0f, 0f, size.toFloat(), size.toFloat(), scrim)
+    }
+
+    // Border frame
+    val borderP = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE
+        strokeWidth = 10f
+        color = teamPrimary
+    }
+    canvas.drawRoundRect(RectF(24f, 24f, 1056f, 1056f), 28f, 28f, borderP)
+
+    // Crest element
+    val crestCx = size / 2f + crestTransform.offsetXRatio * size
+    val crestCy = size / 2f + crestTransform.offsetYRatio * size
+    TeamCrestHelper.drawTeamShieldOnAndroidCanvas(
+        canvas = canvas,
+        cx = crestCx,
+        cy = crestCy,
+        radius = 84f * crestTransform.scale,
+        team = championTeam,
+        context = context
+    )
+
+    // Title block
+    val titleCx = size / 2f + titleTransform.offsetXRatio * size
+    val titleCy = size / 2f + titleTransform.offsetYRatio * size
+    canvas.save()
+    canvas.translate(titleCx, titleCy)
+    canvas.scale(titleTransform.scale, titleTransform.scale)
+    val boxPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = AndroidColor.argb(185, 9, 13, 22) }
+    val titleRect = RectF(-340f, -68f, 340f, 68f)
+    canvas.drawRoundRect(titleRect, 20f, 20f, boxPaint)
+    borderP.strokeWidth = 3f
+    canvas.drawRoundRect(titleRect, 20f, 20f, borderP)
+
+    val tPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        textAlign = Paint.Align.CENTER
+        typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+        color = AndroidColor.parseColor("#F59E0B")
+        textSize = 24f
+    }
+    canvas.drawText("CAMPEÓN • ${tournament.name.uppercase().take(24)}", 0f, -18f, tPaint)
+    tPaint.color = AndroidColor.WHITE
+    tPaint.textSize = 42f
+    canvas.drawText(championTeam.name.uppercase().take(22), 0f, 36f, tPaint)
+    canvas.restore()
+
+    // Roster block
+    val rosterCx = size / 2f + rosterTransform.offsetXRatio * size
+    val rosterCy = size / 2f + rosterTransform.offsetYRatio * size
+    canvas.save()
+    canvas.translate(rosterCx, rosterCy)
+    canvas.scale(rosterTransform.scale, rosterTransform.scale)
+    val rosterRect = RectF(-420f, -130f, 420f, 130f)
+    canvas.drawRoundRect(rosterRect, 20f, 20f, boxPaint)
+    val pPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        textSize = 21f
+        textAlign = Paint.Align.LEFT
+    }
+    val shown = players.take(10)
+    val half = (shown.size + 1) / 2
+    shown.forEachIndexed { idx, player ->
+        val x = if (idx < half) -390f else 20f
+        val y = -80f + (if (idx < half) idx else idx - half) * 42f
+        pPaint.color = if (player.isCaptain) AndroidColor.parseColor("#F59E0B") else AndroidColor.WHITE
+        pPaint.typeface = Typeface.create(Typeface.DEFAULT, if (player.isCaptain) Typeface.BOLD else Typeface.NORMAL)
+        canvas.drawText("#${player.dorsal} ${player.name.take(18)}${if (player.isCaptain) " (C)" else ""}", x, y, pPaint)
+    }
+    canvas.restore()
+
+    // Watermark
+    val wPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        textAlign = Paint.Align.CENTER
+        color = AndroidColor.parseColor("#F59E0B")
+        textSize = 24f
+        typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+    }
+    canvas.drawText("TheBiG • ${ChampionAwardInfo.getCurrentMonthYearSpanish()}", 540f, 1024f, wPaint)
+
+    return bitmap
 }

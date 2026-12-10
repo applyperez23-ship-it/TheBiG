@@ -69,6 +69,7 @@ import com.example.util.TeamCrestView
 @Composable
 fun CreateTournamentWizardDialog(
     availableTeams: List<Team>,
+    existingTournamentNames: List<String> = emptyList(),
     onDismiss: () -> Unit,
     onConfirm: (
         name: String,
@@ -86,7 +87,9 @@ fun CreateTournamentWizardDialog(
         financialModel: String,
         awardTiming: String,
         assisterPrize: Double,
-        mvpPrize: Double
+        mvpPrize: Double,
+        regularRounds: Int,
+        whatsappGroupUrl: String?
     ) -> Unit
 ) {
     var step by remember { mutableIntStateOf(1) } // 1: General, 2: Equipos, 3: Premios %, 4: Resumen
@@ -99,6 +102,11 @@ fun CreateTournamentWizardDialog(
     var regularRounds by remember { mutableIntStateOf(3) }
     var durationMinutesText by remember { mutableStateOf("20") }
     var playersPerTeamText by remember { mutableStateOf("7") }
+    var whatsappGroupUrl by remember { mutableStateOf("") }
+
+    val isDuplicateTournamentName = existingTournamentNames.any {
+        name.isNotBlank() && it.trim().equals(name.trim(), ignoreCase = true)
+    }
 
     // Financial model: "BY_TEAM" or "BY_PLAYER"
     var financialModel by remember { mutableStateOf("BY_TEAM") }
@@ -262,11 +270,20 @@ fun CreateTournamentWizardDialog(
                                     value = name,
                                     onValueChange = { name = it },
                                     label = { Text("Nombre del Torneo") },
+                                    isError = isDuplicateTournamentName,
                                     singleLine = true,
                                     modifier = Modifier
                                         .fillMaxWidth()
                                         .testTag("wizard_tournament_name_input")
                                 )
+                                if (isDuplicateTournamentName) {
+                                    Text(
+                                        text = "Ya existe un torneo con ese nombre.",
+                                        color = MaterialTheme.colorScheme.error,
+                                        fontSize = 11.sp,
+                                        fontWeight = FontWeight.SemiBold
+                                    )
+                                }
 
                                 OutlinedTextField(
                                     value = playersPerTeamText,
@@ -414,6 +431,15 @@ fun CreateTournamentWizardDialog(
                                         modifier = Modifier.padding(top = 8.dp)
                                     )
                                 }
+
+                                OutlinedTextField(
+                                    value = whatsappGroupUrl,
+                                    onValueChange = { whatsappGroupUrl = it },
+                                    label = { Text("Enlace Grupo WhatsApp (Opcional)") },
+                                    placeholder = { Text("https://chat.whatsapp.com/...") },
+                                    singleLine = true,
+                                    modifier = Modifier.fillMaxWidth()
+                                )
                             }
                         }
                         2 -> {
@@ -815,15 +841,15 @@ fun CreateTournamentWizardDialog(
                                     Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                                         Text(name, fontWeight = FontWeight.Bold, fontSize = 18.sp)
                                         Text("Edición: $edition • Formato: $tournamentType", fontSize = 12.sp)
-                                        if (tournamentType == TournamentModes.LEAGUE) {
-                                            Text("Modalidad: ${if (homeAndAway) "Ida y Vuelta (Doble Partido)" else "Solo Ida"}", fontSize = 12.sp)
+                                        if (tournamentType != TournamentModes.CUP) {
+                                            Text("Fase regular: $regularRounds jornadas • ${if (homeAndAway) "Ida y Vuelta" else "Solo Ida"}", fontSize = 12.sp)
                                         }
                                         Text("Duración por partido: $parsedDurationMinutes minutos", fontSize = 12.sp)
                                         Text("Plantilla por equipo: $parsedPlayersPerTeam jugadores", fontSize = 12.sp)
                                         Text("Clubes participantes: ${selectedTeamIds.size}", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
                                         if (financesEnabled) {
                                             val modeLabel = if (financialModel == "BY_PLAYER") "Por Jugador ($rawEntryFee/jugador)" else "Por Club Fijo ($rawEntryFee/club)"
-                                            Text("Modelo Financiero: $modeLabel • Pozo: $$totalPool", fontSize = 12.sp, color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.Bold)
+                                            Text("Modelo Financiero: $modeLabel • Pozo: $${"%.0f".format(totalPool)}", fontSize = 12.sp, color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.Bold)
                                         }
                                     }
                                 }
@@ -834,11 +860,21 @@ fun CreateTournamentWizardDialog(
                                         shape = RoundedCornerShape(14.dp)
                                     ) {
                                         Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                                            Text("Premios Asignados (Redondeados a 10):", fontWeight = FontWeight.Bold, fontSize = 13.sp)
-                                            Text("• Campeón: $${"%.0f".format(championPrize)} (${(percentages[PrizeCategory.CHAMPION] ?: 50f).toInt()}%)", fontSize = 12.sp)
-                                            Text("• Subcampeón: $${"%.0f".format(runnerUpPrize)} (${(percentages[PrizeCategory.RUNNER_UP] ?: 25f).toInt()}%)", fontSize = 12.sp)
-                                            Text("• Goleador: $${"%.0f".format(topScorerPrize)} (${(percentages[PrizeCategory.TOP_SCORER] ?: 15f).toInt()}%)", fontSize = 12.sp)
-                                            Text("• Valla Menos Vencida: $${"%.0f".format(bestGkPrize)} (${(percentages[PrizeCategory.BEST_GK] ?: 10f).toInt()}%)", fontSize = 12.sp)
+                                            if (prizeMode == "INDEPENDENT_FIXED") {
+                                                Text("Premios Fijos Asignados:", fontWeight = FontWeight.Bold, fontSize = 13.sp)
+                                                Text("• Campeón: $${"%.0f".format(championPrize)}", fontSize = 12.sp)
+                                                Text("• Subcampeón: $${"%.0f".format(runnerUpPrize)}", fontSize = 12.sp)
+                                                Text("• Goleador: $${"%.0f".format(topScorerPrize)}", fontSize = 12.sp)
+                                                if (assisterPrize > 0) Text("• Asistidor: $${"%.0f".format(assisterPrize)}", fontSize = 12.sp)
+                                                Text("• Valla Menos Vencida: $${"%.0f".format(bestGkPrize)}", fontSize = 12.sp)
+                                                if (mvpPrize > 0) Text("• MVP: $${"%.0f".format(mvpPrize)}", fontSize = 12.sp)
+                                            } else {
+                                                Text("Premios Asignados (Redondeados a 10):", fontWeight = FontWeight.Bold, fontSize = 13.sp)
+                                                Text("• Campeón: $${"%.0f".format(championPrize)} (${(percentages[PrizeCategory.CHAMPION] ?: 50f).toInt()}%)", fontSize = 12.sp)
+                                                Text("• Subcampeón: $${"%.0f".format(runnerUpPrize)} (${(percentages[PrizeCategory.RUNNER_UP] ?: 25f).toInt()}%)", fontSize = 12.sp)
+                                                Text("• Goleador: $${"%.0f".format(topScorerPrize)} (${(percentages[PrizeCategory.TOP_SCORER] ?: 15f).toInt()}%)", fontSize = 12.sp)
+                                                Text("• Valla Menos Vencida: $${"%.0f".format(bestGkPrize)} (${(percentages[PrizeCategory.BEST_GK] ?: 10f).toInt()}%)", fontSize = 12.sp)
+                                            }
                                         }
                                     }
                                 }
@@ -883,7 +919,12 @@ fun CreateTournamentWizardDialog(
                     if (step < 4) {
                         Button(
                             onClick = { step++ },
-                            enabled = if (step == 1) name.isNotBlank() else if (step == 2) selectedTeamIds.size >= 3 else true,
+                            enabled = when (step) {
+                                1 -> name.isNotBlank() && !isDuplicateTournamentName
+                                2 -> selectedTeamIds.size >= 3
+                                3 -> !isPrizeExceeded
+                                else -> true
+                            },
                             modifier = Modifier
                                 .weight(1f)
                                 .testTag("wizard_tournament_next_button"),
@@ -913,10 +954,12 @@ fun CreateTournamentWizardDialog(
                                     financialModel,
                                     awardTiming,
                                     assisterPrize,
-                                    mvpPrize
+                                    mvpPrize,
+                                    regularRounds,
+                                    whatsappGroupUrl.trim().takeIf { it.isNotBlank() }
                                 )
                             },
-                            enabled = name.isNotBlank() && selectedTeamIds.size >= 3,
+                            enabled = name.isNotBlank() && !isDuplicateTournamentName && selectedTeamIds.size >= 3,
                             modifier = Modifier
                                 .weight(1f)
                                 .testTag("wizard_tournament_finish_button"),

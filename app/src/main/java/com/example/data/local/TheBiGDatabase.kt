@@ -29,7 +29,7 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         Match::class,
         MatchEvent::class
     ],
-    version = 8,
+    version = 9,
     exportSchema = false
 )
 abstract class TheBiGDatabase : RoomDatabase() {
@@ -59,6 +59,13 @@ abstract class TheBiGDatabase : RoomDatabase() {
             }
         }
 
+        val MIGRATION_8_9 = object : Migration(8, 9) {
+            override fun migrate(database: SupportSQLiteDatabase) {
+                database.execSQL("ALTER TABLE tournaments ADD COLUMN regularRounds INTEGER NOT NULL DEFAULT 3")
+                database.execSQL("ALTER TABLE tournament_teams ADD COLUMN isWithdrawn INTEGER NOT NULL DEFAULT 0")
+            }
+        }
+
         fun getDatabase(context: Context): TheBiGDatabase {
             return INSTANCE ?: synchronized(this) {
                 val instance = Room.databaseBuilder(
@@ -66,7 +73,7 @@ abstract class TheBiGDatabase : RoomDatabase() {
                     TheBiGDatabase::class.java,
                     "thebig_football.db"
                 )
-                    .addMigrations(MIGRATION_6_7, MIGRATION_7_8)
+                    .addMigrations(MIGRATION_6_7, MIGRATION_7_8, MIGRATION_8_9)
                     .fallbackToDestructiveMigration()
                     .build()
                 INSTANCE = instance

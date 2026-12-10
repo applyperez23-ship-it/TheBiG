@@ -150,35 +150,69 @@ fun MatchLiveSheetScreen(
         return
     }
 
-    val matchDuration = tournament?.matchDurationMinutes ?: 20
+    val matchDuration = (tournament?.matchDurationMinutes ?: 20).coerceAtLeast(2)
+    val periodTotalSeconds = ((matchDuration * 60) / 2).coerceAtLeast(60)
+    val isLiveActiveForMatch = liveTimerState.matchId == matchId && currentMatch.status == "LIVE"
 
-    // Formatted referee clock display
-    val clockString = if (liveTimerState.matchId == matchId && currentMatch.status == "LIVE") {
-        liveTimerState.fullClockDisplay
-    } else {
-        val elapsed = currentMatch.elapsedSeconds
-        val elapsedStr = "%02d:%02d".format(elapsed / 60, elapsed % 60)
-        val remaining = ((matchDuration * 60) - elapsed).coerceAtLeast(0)
-        val remainingStr = "%02d:%02d".format(remaining / 60, remaining % 60)
-        "$elapsedStr / %02d:00 - Restan $remainingStr".format(matchDuration)
-    }
-
-    val currentPeriod = if (liveTimerState.matchId == matchId && currentMatch.status == "LIVE") {
+    val currentPeriod = if (isLiveActiveForMatch) {
         liveTimerState.currentPeriod
     } else {
-        val halfTime = (matchDuration * 60) / 2
         when {
-            currentMatch.elapsedSeconds >= matchDuration * 60 -> "Finalizado"
-            currentMatch.elapsedSeconds > halfTime -> "2do Tiempo"
-            currentMatch.elapsedSeconds == halfTime -> "Descanso"
+            currentMatch.status == "FINISHED" -> "Finalizado"
+            currentMatch.currentPeriod == "HALF_TIME" -> "Descanso"
+            currentMatch.currentPeriod == "SECOND_HALF" || currentMatch.elapsedSeconds > periodTotalSeconds -> "2do Tiempo"
             else -> "1er Tiempo"
         }
     }
 
-    val currentMinute = if (liveTimerState.matchId == matchId && currentMatch.status == "LIVE") {
+    val primaryClockString = if (isLiveActiveForMatch) {
+        liveTimerState.primaryClockDisplay
+    } else {
+        val periodElapsed = when (currentPeriod) {
+            "2do Tiempo" -> (currentMatch.elapsedSeconds - periodTotalSeconds).coerceIn(0, periodTotalSeconds)
+            "Descanso", "Finalizado" -> periodTotalSeconds
+            else -> currentMatch.elapsedSeconds.coerceIn(0, periodTotalSeconds)
+        }
+        val elapsedStr = "%02d:%02d".format(periodElapsed / 60, periodElapsed % 60)
+        val totalStr = "%02d:%02d".format(periodTotalSeconds / 60, periodTotalSeconds % 60)
+        "$elapsedStr / $totalStr"
+    }
+
+    val remainingClockString = if (isLiveActiveForMatch) {
+        liveTimerState.remainingClockDisplay
+    } else {
+        val periodElapsed = when (currentPeriod) {
+            "2do Tiempo" -> (currentMatch.elapsedSeconds - periodTotalSeconds).coerceIn(0, periodTotalSeconds)
+            "Descanso", "Finalizado" -> periodTotalSeconds
+            else -> currentMatch.elapsedSeconds.coerceIn(0, periodTotalSeconds)
+        }
+        val rem = (periodTotalSeconds - periodElapsed).coerceAtLeast(0)
+        "Restan %02d:%02d".format(rem / 60, rem % 60)
+    }
+
+    val currentMinute = if (isLiveActiveForMatch) {
         (liveTimerState.elapsedSeconds / 60).coerceAtLeast(1)
     } else {
         (currentMatch.elapsedSeconds / 60).coerceAtLeast(1)
+    }
+
+    // Automatically sync period ends & transition Finalizado back to Room + prompt shootout on tie
+    LaunchedEffect(liveTimerState.periodEndSignalId, liveTimerState.currentPeriod) {
+        if (isLiveActiveForMatch) {
+            if (liveTimerState.currentPeriod == "Descanso") {
+                viewModel.syncClockToMatch(matchId, liveTimerState.elapsedSeconds, "Descanso")
+            } else if (liveTimerState.currentPeriod == "Finalizado") {
+                viewModel.finishMatch(context, matchId, liveTimerState.elapsedSeconds)
+                val isKnockout = currentMatch.roundName.contains("Final", ignoreCase = true) ||
+                    currentMatch.roundName.contains("Semi", ignoreCase = true) ||
+                    currentMatch.roundName.contains("Cuartos", ignoreCase = true) ||
+                    currentMatch.roundName.contains("Octavos", ignoreCase = true) ||
+                    currentMatch.roundName.contains("Repechaje", ignoreCase = true)
+                if (isKnockout && currentMatch.homeScore == currentMatch.awayScore && currentMatch.homePenalties == null) {
+                    showShootoutDialog = true
+                }
+            }
+        }
     }
 
     Scaffold(
@@ -246,6 +280,39 @@ fun MatchLiveSheetScreen(
                 .padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
+            // Visual Period-End Alert Banner
+            val periodAlert = if (isLiveActiveForMatch) liveTimerState.periodAlertMessage else null
+            androidx.compose.animation.AnimatedVisibility(visible = !periodAlert.isNullOrBlank()) {
+                Card(
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(14.dp),
+                    colors = CardDefaults.cardColors(containerColor = Color(0xFFEF4444).copy(alpha = 0.16f)),
+                    border = androidx.compose.foundation.BorderStroke(1.5.dp, Color(0xFFEF4444))
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
+                            Icon(Icons.Default.Warning, contentDescription = null, tint = Color(0xFFEF4444), modifier = Modifier.size(20.dp))
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text(
+                                text = periodAlert ?: "",
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                        }
+                        IconButton(onClick = { viewModel.dismissTimerAlert(context) }, modifier = Modifier.size(28.dp)) {
+                            Icon(Icons.Default.Close, contentDescription = "Cerrar aviso", modifier = Modifier.size(16.dp))
+                        }
+                    }
+                }
+            }
+
             // Tie in knockout match alert banner: suggests penalty shootout
             val isKnockoutMatch = currentMatch.roundName.contains("Final", ignoreCase = true) ||
                     currentMatch.roundName.contains("Semi", ignoreCase = true) ||
@@ -288,7 +355,7 @@ fun MatchLiveSheetScreen(
                 }
             }
 
-            // Live Referee Clock Card with Period Tag
+            // Live Referee Clock Card with Period-Split Display & Stoppage Countdown
             Card(
                 modifier = Modifier.fillMaxWidth(),
                 colors = CardDefaults.cardColors(
@@ -302,21 +369,41 @@ fun MatchLiveSheetScreen(
                         .padding(16.dp),
                     horizontalAlignment = Alignment.CenterHorizontally
                 ) {
-                    // Period badge
-                    Surface(
-                        shape = RoundedCornerShape(8.dp),
-                        color = MaterialTheme.colorScheme.primary,
-                        modifier = Modifier.padding(bottom = 6.dp)
+                    // Period badge + Added Time pill
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier.padding(bottom = 8.dp)
                     ) {
-                        Text(
-                            text = currentPeriod.uppercase(),
-                            fontSize = 11.sp,
-                            fontWeight = FontWeight.Black,
-                            color = MaterialTheme.colorScheme.onPrimary,
-                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 3.dp)
-                        )
+                        Surface(
+                            shape = RoundedCornerShape(8.dp),
+                            color = MaterialTheme.colorScheme.primary
+                        ) {
+                            Text(
+                                text = currentPeriod.uppercase(),
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.Black,
+                                color = MaterialTheme.colorScheme.onPrimary,
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 3.dp)
+                            )
+                        }
+                        if (isLiveActiveForMatch && liveTimerState.addedTimeSeconds > 0) {
+                            Surface(
+                                shape = RoundedCornerShape(8.dp),
+                                color = if (liveTimerState.isInAddedTime) Color(0xFFEF4444) else Color(0xFF10B981)
+                            ) {
+                                Text(
+                                    text = if (liveTimerState.isInAddedTime) "AÑADIDO ACTIVO ${liveTimerState.formattedAddedTimeTotal}" else "DESCUENTO ${liveTimerState.formattedAddedTimeTotal}",
+                                    fontSize = 10.sp,
+                                    fontWeight = FontWeight.Black,
+                                    color = Color.White,
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                                )
+                            }
+                        }
                     }
 
+                    // Primary Period Clock (e.g. 04:37 / 10:00) + Smaller Remaining/Added Side Label
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.Center
@@ -325,110 +412,134 @@ fun MatchLiveSheetScreen(
                             imageVector = Icons.Default.HourglassBottom,
                             contentDescription = null,
                             tint = MaterialTheme.colorScheme.primary,
-                            modifier = Modifier.size(18.dp)
+                            modifier = Modifier.size(20.dp)
                         )
-                        Spacer(modifier = Modifier.width(6.dp))
+                        Spacer(modifier = Modifier.width(8.dp))
                         Text(
-                            text = clockString,
-                            fontWeight = FontWeight.ExtraBold,
-                            fontSize = 15.sp,
-                            color = MaterialTheme.colorScheme.primary,
-                            textAlign = TextAlign.Center
+                            text = primaryClockString,
+                            fontWeight = FontWeight.Black,
+                            fontSize = 22.sp,
+                            color = MaterialTheme.colorScheme.primary
                         )
+                        Spacer(modifier = Modifier.width(10.dp))
+                        Surface(
+                            shape = RoundedCornerShape(8.dp),
+                            color = MaterialTheme.colorScheme.surface.copy(alpha = 0.7f)
+                        ) {
+                            Text(
+                                text = remainingClockString,
+                                fontWeight = FontWeight.SemiBold,
+                                fontSize = 11.sp,
+                                color = if (isLiveActiveForMatch && liveTimerState.isInAddedTime) Color(0xFFEF4444) else MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                            )
+                        }
                     }
 
-                    Spacer(modifier = Modifier.height(10.dp))
+                    Spacer(modifier = Modifier.height(12.dp))
 
-                    // Timer Controls
-                    Row(
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        if (currentMatch.status == "SCHEDULED") {
-                            Button(
-                                onClick = {
-                                    val prefs = context.getSharedPreferences("thebig_prefs", android.content.Context.MODE_PRIVATE)
-                                    val isPowerSaving = prefs.getBoolean("power_saving_mode", false)
-                                    if (isPowerSaving) {
-                                        if (homeTeam != null && awayTeam != null) {
-                                            viewModel.startLiveMatch(context, currentMatch, homeTeam!!, awayTeam!!, matchDuration)
+                    // Timer Main Action Buttons Row
+                    if (currentMatch.status != "FINISHED") {
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            if (currentMatch.status == "SCHEDULED") {
+                                Button(
+                                    onClick = {
+                                        val prefs = context.getSharedPreferences("thebig_prefs", android.content.Context.MODE_PRIVATE)
+                                        val isPowerSaving = prefs.getBoolean("power_saving_mode", false)
+                                        if (isPowerSaving) {
+                                            if (homeTeam != null && awayTeam != null) {
+                                                viewModel.startLiveMatch(context, currentMatch, homeTeam!!, awayTeam!!, matchDuration)
+                                            }
+                                        } else {
+                                            showKickoffAnimation = true
                                         }
-                                    } else {
-                                        showKickoffAnimation = true
-                                    }
-                                },
-                                colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF10B981)),
-                                modifier = Modifier.testTag("start_match_button")
-                            ) {
-                                Icon(Icons.Default.PlayArrow, contentDescription = null, modifier = Modifier.size(16.dp))
-                                Spacer(modifier = Modifier.width(4.dp))
-                                Text("Iniciar Partido")
-                            }
-
-                            OutlinedButton(
-                                onClick = { showForfeitDialog = true },
-                                modifier = Modifier.testTag("forfeit_match_button")
-                            ) {
-                                Text("Forfait (3-0)", fontSize = 11.sp)
-                            }
-                        } else if (currentMatch.status == "LIVE") {
-                            if (currentPeriod == "Descanso") {
-                                Button(
-                                    onClick = { viewModel.startSecondHalf(context) },
-                                    colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF10B981))
-                                ) {
-                                    Icon(Icons.Default.PlayArrow, contentDescription = null, modifier = Modifier.size(16.dp))
-                                    Spacer(modifier = Modifier.width(4.dp))
-                                    Text("Iniciar 2do Tiempo")
-                                }
-                            } else if (liveTimerState.isRunning) {
-                                OutlinedButton(
-                                    onClick = { viewModel.pauseLiveMatch(context) },
-                                    modifier = Modifier.testTag("pause_match_button")
-                                ) {
-                                    Icon(Icons.Default.Pause, contentDescription = null, modifier = Modifier.size(16.dp))
-                                    Spacer(modifier = Modifier.width(4.dp))
-                                    Text("Pausar")
-                                }
-                            } else {
-                                Button(
-                                    onClick = { viewModel.resumeLiveMatch(context) },
+                                    },
                                     colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF10B981)),
-                                    modifier = Modifier.testTag("resume_match_button")
+                                    modifier = Modifier.testTag("start_match_button")
                                 ) {
                                     Icon(Icons.Default.PlayArrow, contentDescription = null, modifier = Modifier.size(16.dp))
                                     Spacer(modifier = Modifier.width(4.dp))
-                                    Text("Reanudar")
+                                    Text("Iniciar Partido")
                                 }
-                            }
 
-                            Button(
-                                onClick = {
-                                    viewModel.finishMatch(
-                                        context,
-                                        matchId,
-                                        if (liveTimerState.matchId == matchId) liveTimerState.elapsedSeconds else currentMatch.elapsedSeconds
-                                    )
-                                },
-                                colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error),
-                                modifier = Modifier.testTag("finish_match_button")
-                            ) {
-                                Icon(Icons.Default.Stop, contentDescription = null, modifier = Modifier.size(16.dp))
-                                Spacer(modifier = Modifier.width(4.dp))
-                                Text("Finalizar")
+                                OutlinedButton(
+                                    onClick = { showForfeitDialog = true },
+                                    modifier = Modifier.testTag("forfeit_match_button")
+                                ) {
+                                    Text("Forfait (3-0)", fontSize = 11.sp)
+                                }
+                            } else if (currentMatch.status == "LIVE") {
+                                if (currentPeriod == "Descanso") {
+                                    Button(
+                                        onClick = { viewModel.startSecondHalf(context) },
+                                        colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF10B981)),
+                                        modifier = Modifier.testTag("start_second_half_button")
+                                    ) {
+                                        Icon(Icons.Default.PlayArrow, contentDescription = null, modifier = Modifier.size(16.dp))
+                                        Spacer(modifier = Modifier.width(4.dp))
+                                        Text("Iniciar 2do Tiempo")
+                                    }
+                                } else if (liveTimerState.isRunning && isLiveActiveForMatch) {
+                                    OutlinedButton(
+                                        onClick = {
+                                            viewModel.pauseLiveMatch(context)
+                                            viewModel.syncClockToMatch(matchId, liveTimerState.elapsedSeconds, liveTimerState.currentPeriod)
+                                        },
+                                        modifier = Modifier.testTag("pause_match_button")
+                                    ) {
+                                        Icon(Icons.Default.Pause, contentDescription = null, modifier = Modifier.size(16.dp))
+                                        Spacer(modifier = Modifier.width(4.dp))
+                                        Text("Pausar")
+                                    }
+                                } else {
+                                    Button(
+                                        onClick = {
+                                            if (!isLiveActiveForMatch && homeTeam != null && awayTeam != null) {
+                                                viewModel.startLiveMatch(context, currentMatch, homeTeam!!, awayTeam!!, matchDuration)
+                                            } else {
+                                                viewModel.resumeLiveMatch(context)
+                                            }
+                                        },
+                                        colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF10B981)),
+                                        modifier = Modifier.testTag("resume_match_button")
+                                    ) {
+                                        Icon(Icons.Default.PlayArrow, contentDescription = null, modifier = Modifier.size(16.dp))
+                                        Spacer(modifier = Modifier.width(4.dp))
+                                        Text("Reanudar")
+                                    }
+                                }
+
+                                Button(
+                                    onClick = {
+                                        viewModel.finishMatch(
+                                            context,
+                                            matchId,
+                                            if (isLiveActiveForMatch) liveTimerState.elapsedSeconds else currentMatch.elapsedSeconds
+                                        )
+                                    },
+                                    colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error),
+                                    modifier = Modifier.testTag("finish_match_button")
+                                ) {
+                                    Icon(Icons.Default.Stop, contentDescription = null, modifier = Modifier.size(16.dp))
+                                    Spacer(modifier = Modifier.width(4.dp))
+                                    Text("Finalizar")
+                                }
                             }
                         }
 
-                        // Quick added time / Stoppage controls row
-                        if (currentMatch.status == "LIVE" && currentPeriod != "Descanso") {
-                            Spacer(modifier = Modifier.height(10.dp))
+                        // Stoppage / Added Time (+ / -) Controls Stacked Cleanly Below
+                        if (currentMatch.status == "LIVE" && currentPeriod != "Descanso" && currentPeriod != "Finalizado") {
+                            Spacer(modifier = Modifier.height(12.dp))
                             Text(
-                                text = "Añadir / Ajustar Descuento:",
+                                text = "Tiempo Añadido (Descuento al finalizar periodo):",
                                 fontSize = 11.sp,
                                 fontWeight = FontWeight.Bold,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
-                            Spacer(modifier = Modifier.height(4.dp))
+                            Spacer(modifier = Modifier.height(6.dp))
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
                                 horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -442,43 +553,40 @@ fun MatchLiveSheetScreen(
                                     Triple("-1'", -60, Color(0xFFEF4444))
                                 ).forEach { (label, seconds, color) ->
                                     Button(
-                                        onClick = {
-                                            viewModel.addStoppageTime(context, seconds)
-                                        },
-                                        colors = ButtonDefaults.buttonColors(containerColor = color.copy(alpha = 0.85f)),
+                                        onClick = { viewModel.addStoppageTime(context, seconds) },
+                                        colors = ButtonDefaults.buttonColors(containerColor = color.copy(alpha = 0.88f)),
                                         shape = RoundedCornerShape(8.dp),
-                                        contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 8.dp, vertical = 4.dp),
-                                        modifier = Modifier.weight(1f).height(32.dp)
+                                        contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 6.dp, vertical = 2.dp),
+                                        modifier = Modifier.weight(1f).height(34.dp)
                                     ) {
-                                        Text(text = label, fontSize = 11.sp, fontWeight = FontWeight.Black)
+                                        Text(text = label, fontSize = 11.sp, fontWeight = FontWeight.Black, color = Color.White)
                                     }
                                 }
                             }
-                        } else {
-                            // Finished state
-                            Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                                Row(verticalAlignment = Alignment.CenterVertically) {
-                                    Icon(
-                                        imageVector = Icons.Default.Lock,
-                                        contentDescription = null,
-                                        tint = MaterialTheme.colorScheme.primary,
-                                        modifier = Modifier.size(18.dp)
-                                    )
-                                    Spacer(modifier = Modifier.width(6.dp))
-                                    Text(
-                                        text = "ACTA CERRADA • PARTIDO CONCLUIDO",
-                                        fontWeight = FontWeight.ExtraBold,
-                                        fontSize = 13.sp,
-                                        color = MaterialTheme.colorScheme.primary
-                                    )
-                                }
-                                Spacer(modifier = Modifier.height(6.dp))
-                                OutlinedButton(
-                                    onClick = { showReopenDialog = true },
-                                    modifier = Modifier.testTag("reopen_match_button")
-                                ) {
-                                    Text("Reabrir Partido")
-                                }
+                        }
+                    } else {
+                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Icon(
+                                    imageVector = Icons.Default.Lock,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text(
+                                    text = "ACTA CERRADA • PARTIDO CONCLUIDO",
+                                    fontWeight = FontWeight.ExtraBold,
+                                    fontSize = 13.sp,
+                                    color = MaterialTheme.colorScheme.primary
+                                )
+                            }
+                            Spacer(modifier = Modifier.height(6.dp))
+                            OutlinedButton(
+                                onClick = { showReopenDialog = true },
+                                modifier = Modifier.testTag("reopen_match_button")
+                            ) {
+                                Text("Reabrir Partido")
                             }
                         }
                     }
@@ -1913,7 +2021,9 @@ fun ShootoutScoreDialog(
     val homeShots = remember { androidx.compose.runtime.mutableStateListOf<Boolean>() }
     val awayShots = remember { androidx.compose.runtime.mutableStateListOf<Boolean>() }
     var currentTurnIsHome by remember { mutableStateOf(true) }
-    var maxShotsCount by remember { mutableIntStateOf(5) } // 3, 5, 7, 11 (Toda la Plantilla)
+    var maxShotsCount by remember { mutableIntStateOf(5) } // 3, 5, 7, 11 or custom
+    var isCustomShotsMode by remember { mutableStateOf(false) }
+    var customShotsText by remember { mutableStateOf("5") }
 
     LaunchedEffect(Unit) {
         if (initialHome > 0 || initialAway > 0) {
@@ -1941,14 +2051,48 @@ fun ShootoutScoreDialog(
                     .verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
-                // Tanda length selector
+                // Tanda length selector + Custom input
                 Text("Configuración de Disparos por Equipo:", fontSize = 11.sp, fontWeight = FontWeight.Bold)
                 Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    listOf(3 to "3 Tiros", 5 to "5 Tiros", 7 to "7 Tiros", 11 to "Toda Plantilla").forEach { (num, lbl) ->
+                    listOf(3 to "3 Tiros", 5 to "5 Tiros", 7 to "7 Tiros", 11 to "Plantilla").forEach { (num, lbl) ->
                         FilterChip(
-                            selected = maxShotsCount == num,
-                            onClick = { maxShotsCount = num },
+                            selected = !isCustomShotsMode && maxShotsCount == num,
+                            onClick = {
+                                isCustomShotsMode = false
+                                maxShotsCount = num
+                                customShotsText = num.toString()
+                            },
                             label = { Text(lbl, fontSize = 10.sp) },
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    FilterChip(
+                        selected = isCustomShotsMode,
+                        onClick = { isCustomShotsMode = true },
+                        label = { Text("Personalizado", fontSize = 11.sp) }
+                    )
+                    if (isCustomShotsMode) {
+                        OutlinedTextField(
+                            value = customShotsText,
+                            onValueChange = { txt ->
+                                val filtered = txt.filter { it.isDigit() }
+                                customShotsText = filtered
+                                val parsed = filtered.toIntOrNull()
+                                if (parsed != null && parsed in 1..25) {
+                                    maxShotsCount = parsed
+                                }
+                            },
+                            label = { Text("Nº de Tiros") },
+                            singleLine = true,
+                            keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(
+                                keyboardType = androidx.compose.ui.text.input.KeyboardType.Number
+                            ),
                             modifier = Modifier.weight(1f)
                         )
                     }

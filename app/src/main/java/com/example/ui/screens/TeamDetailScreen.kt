@@ -356,8 +356,14 @@ fun TeamDetailScreen(
             team = team,
             onDismiss = { showEditTeamDialog = false },
             onConfirm = { updated ->
-                viewModel.updateTeam(updated)
-                showEditTeamDialog = false
+                scope.launch {
+                    val res = viewModel.updateTeamSafe(updated)
+                    if (res.isSuccess) {
+                        showEditTeamDialog = false
+                    } else {
+                        errorMessage = res.exceptionOrNull()?.message ?: "Error al actualizar el club"
+                    }
+                }
             }
         )
     }
@@ -408,33 +414,19 @@ private fun PlayerRowCard(
                 .padding(horizontal = 12.dp, vertical = 8.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            if (player.photoUri != null) {
-                val photoBmp = remember(player.photoUri) {
-                    try {
-                        val uri = Uri.parse(player.photoUri)
-                        val path = uri.path
-                        if (path != null && java.io.File(path).exists()) {
-                            android.graphics.BitmapFactory.decodeFile(path)
-                        } else null
-                    } catch (e: Exception) { null }
-                }
-                if (photoBmp != null) {
-                    androidx.compose.foundation.Image(
-                        bitmap = photoBmp.asImageBitmap(),
-                        contentDescription = player.name,
-                        modifier = Modifier
-                            .size(38.dp)
-                            .clip(CircleShape)
-                            .border(1.5.dp, Color(0xFFF59E0B), CircleShape)
-                    )
-                } else {
-                    TeamJerseyView(
-                        team = team,
-                        isGoalkeeper = player.isGoalkeeper,
-                        dorsal = player.dorsal,
-                        size = 38.dp
-                    )
-                }
+            if (!player.photoUri.isNullOrBlank()) {
+                coil.compose.AsyncImage(
+                    model = coil.request.ImageRequest.Builder(LocalContext.current)
+                        .data(player.photoUri)
+                        .crossfade(true)
+                        .build(),
+                    contentDescription = player.name,
+                    contentScale = androidx.compose.ui.layout.ContentScale.Crop,
+                    modifier = Modifier
+                        .size(38.dp)
+                        .clip(CircleShape)
+                        .border(1.5.dp, Color(0xFFF59E0B), CircleShape)
+                )
             } else {
                 TeamJerseyView(
                     team = team,
@@ -541,19 +533,16 @@ private fun AddPlayerDialog(
     var selectedPhotoUri by remember { mutableStateOf<String?>(null) }
 
     val photoPickerLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.GetContent()
+        contract = ActivityResultContracts.PickVisualMedia()
     ) { uri: Uri? ->
         if (uri != null) {
-            try {
-                val dir = java.io.File(context.filesDir, "player_photos").apply { if (!exists()) mkdirs() }
-                val targetFile = java.io.File(dir, "player_${System.currentTimeMillis()}.png")
-                context.contentResolver.openInputStream(uri)?.use { input ->
-                    java.io.FileOutputStream(targetFile).use { out -> input.copyTo(out) }
-                }
-                selectedPhotoUri = Uri.fromFile(targetFile).toString()
-            } catch (e: Exception) {
-                e.printStackTrace()
-            }
+            selectedPhotoUri = ImageEnhancer.copyAndNormalizePhotoToInternal(
+                context = context,
+                sourceUri = uri,
+                subDir = "player_photos",
+                prefix = "player",
+                maxDim = 480
+            )
         }
     }
 
@@ -587,7 +576,9 @@ private fun AddPlayerDialog(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Text("Fotografía del Jugador:", fontWeight = FontWeight.SemiBold)
-                    OutlinedButton(onClick = { photoPickerLauncher.launch("image/*") }) {
+                    OutlinedButton(onClick = {
+                        photoPickerLauncher.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+                    }) {
                         Text(if (selectedPhotoUri != null) "Foto Cargada ✓" else "Subir Foto", fontSize = 11.sp)
                     }
                 }
@@ -654,7 +645,7 @@ private fun EditTeamDialog(
     var shieldMode by remember { mutableStateOf(if (team.customShieldUri != null) "GALLERY" else "PRESET") }
 
     val photoPickerLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.GetContent()
+        contract = ActivityResultContracts.PickVisualMedia()
     ) { uri: Uri? ->
         if (uri != null) {
             try {
@@ -773,7 +764,9 @@ private fun EditTeamDialog(
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     OutlinedButton(
-                        onClick = { photoPickerLauncher.launch("image/*") },
+                        onClick = {
+                            photoPickerLauncher.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+                        },
                         modifier = Modifier.weight(1f)
                     ) {
                         Icon(Icons.Default.PhotoLibrary, contentDescription = null, modifier = Modifier.size(16.dp))

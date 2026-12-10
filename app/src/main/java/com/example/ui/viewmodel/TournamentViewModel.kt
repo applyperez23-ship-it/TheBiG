@@ -62,7 +62,8 @@ class TournamentViewModel(private val repository: TheBiGRepository) : ViewModel(
         minMatchesGk: Int = 2,
         financialModel: String = "BY_TEAM",
         whatsappGroupUrl: String? = null,
-        isHomeAwayEnabled: Boolean = false
+        isHomeAwayEnabled: Boolean = false,
+        regularRounds: Int = 3
     ): Long {
         val t = Tournament(
             name = name.trim(),
@@ -89,7 +90,8 @@ class TournamentViewModel(private val repository: TheBiGRepository) : ViewModel(
             minMatchesForBestGk = minMatchesGk,
             financialModel = financialModel,
             whatsappGroupUrl = whatsappGroupUrl,
-            isHomeAwayEnabled = isHomeAwayEnabled
+            isHomeAwayEnabled = isHomeAwayEnabled,
+            regularRounds = regularRounds.coerceAtLeast(3)
         )
         return repository.saveTournament(t)
     }

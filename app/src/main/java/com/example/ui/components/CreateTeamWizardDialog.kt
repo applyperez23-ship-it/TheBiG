@@ -4,6 +4,7 @@ import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
@@ -97,6 +98,7 @@ data class DraftPlayer(
 
 @Composable
 fun CreateTeamWizardDialog(
+    existingTeamNames: List<String> = emptyList(),
     onDismiss: () -> Unit,
     onConfirm: (
         name: String,
@@ -144,18 +146,14 @@ fun CreateTeamWizardDialog(
     )
 
     val photoPickerLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.GetContent()
+        contract = ActivityResultContracts.PickVisualMedia()
     ) { uri: Uri? ->
         uri?.let {
             try {
                 val internalPath = TeamCrestHelper.copyShieldUriToInternal(context, it)
                 customShieldUri = internalPath
                 shieldMode = "GALLERY"
-
-                // Load bitmap for optional background editing
-                context.contentResolver.openInputStream(it)?.use { stream ->
-                    rawGalleryBitmap = BitmapFactory.decodeStream(stream)
-                }
+                rawGalleryBitmap = com.example.util.ImageEnhancer.decodeSampledBitmapWithExif(context, it, 512)
             } catch (e: Exception) {
                 e.printStackTrace()
             }
@@ -259,11 +257,19 @@ fun CreateTeamWizardDialog(
                                     )
                                 }
 
+                                val isDuplicateTeamName = remember(name, existingTeamNames) {
+                                    val trimmed = name.trim()
+                                    trimmed.isNotBlank() && existingTeamNames.any { it.trim().equals(trimmed, ignoreCase = true) }
+                                }
                                 OutlinedTextField(
                                     value = name,
                                     onValueChange = { name = it },
                                     label = { Text("Nombre del Club") },
                                     singleLine = true,
+                                    isError = isDuplicateTeamName,
+                                    supportingText = if (isDuplicateTeamName) {
+                                        { Text("Ya existe un club registrado con este nombre", color = MaterialTheme.colorScheme.error) }
+                                    } else null,
                                     modifier = Modifier
                                         .fillMaxWidth()
                                         .testTag("wizard_team_name_input")
@@ -288,7 +294,9 @@ fun CreateTeamWizardDialog(
                                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                                 ) {
                                     OutlinedButton(
-                                        onClick = { photoPickerLauncher.launch("image/*") },
+                                        onClick = {
+                                            photoPickerLauncher.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+                                        },
                                         modifier = Modifier.weight(1f),
                                         shape = RoundedCornerShape(10.dp)
                                     ) {
@@ -527,6 +535,10 @@ fun CreateTeamWizardDialog(
                                     colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.4f))
                                 ) {
                                     Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                        val isDuplicatePlayerName = remember(newPlayerName, roster.toList()) {
+                                            val trimmed = newPlayerName.trim()
+                                            trimmed.isNotBlank() && roster.any { it.name.trim().equals(trimmed, ignoreCase = true) }
+                                        }
                                         Row(
                                             modifier = Modifier.fillMaxWidth(),
                                             horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -544,6 +556,10 @@ fun CreateTeamWizardDialog(
                                                 onValueChange = { newPlayerName = it },
                                                 label = { Text("Nombre Jugador") },
                                                 singleLine = true,
+                                                isError = isDuplicatePlayerName,
+                                                supportingText = if (isDuplicatePlayerName) {
+                                                    { Text("Jugador repetido en esta plantilla", color = MaterialTheme.colorScheme.error) }
+                                                } else null,
                                                 modifier = Modifier.weight(1f)
                                             )
                                         }
@@ -568,15 +584,16 @@ fun CreateTeamWizardDialog(
                                             Button(
                                                 onClick = {
                                                     val num = newPlayerNumber.toIntOrNull() ?: (roster.size + 1)
-                                                    if (newPlayerName.isNotBlank()) {
-                                                        roster.add(DraftPlayer(num, newPlayerName.trim(), newPlayerIsGk, newPlayerIsCap))
+                                                    val trimmed = newPlayerName.trim()
+                                                    if (trimmed.isNotBlank() && !isDuplicatePlayerName) {
+                                                        roster.add(DraftPlayer(num, trimmed, newPlayerIsGk, newPlayerIsCap))
                                                         newPlayerNumber = ""
                                                         newPlayerName = ""
                                                         newPlayerIsGk = false
                                                         newPlayerIsCap = false
                                                     }
                                                 },
-                                                enabled = newPlayerName.isNotBlank(),
+                                                enabled = newPlayerName.isNotBlank() && !isDuplicatePlayerName,
                                                 shape = RoundedCornerShape(8.dp)
                                             ) {
                                                 Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(16.dp))
@@ -663,9 +680,10 @@ fun CreateTeamWizardDialog(
                     }
 
                     if (step < 3) {
+                        val isDupStep1 = name.trim().isNotBlank() && existingTeamNames.any { it.trim().equals(name.trim(), ignoreCase = true) }
                         Button(
                             onClick = { step++ },
-                            enabled = if (step == 1) name.isNotBlank() else true,
+                            enabled = if (step == 1) name.isNotBlank() && !isDupStep1 else true,
                             modifier = Modifier
                                 .weight(1f)
                                 .testTag("wizard_team_next_button"),

@@ -245,144 +245,170 @@ enum class ChampionDesignMode {
 
     /**
      * Generates the Official 1080x1080 px Champion Frame (Cuadro del Campeón):
-     * 3 customizable design modes (Split-Half, Centered-Contained, Full-Background)
-     * with clean "TheBiG • [Mes Año]" watermark.
+     * 3 customizable design modes (Centered-Contained, Split-Half, Full-Background)
+     * using fast hardware-style ColorMatrix filter and clean minimalist team styling.
      */
     fun generateChampionFrameBitmap(
         tournament: Tournament,
         championTeam: Team,
         players: List<Player>,
         customPhoto: Bitmap? = null,
-        designMode: ChampionDesignMode = ChampionDesignMode.CENTERED_CONTAINED
+        designMode: ChampionDesignMode = ChampionDesignMode.CENTERED_CONTAINED,
+        context: Context? = null,
+        applyVibrantFilter: Boolean = false
     ): Bitmap {
         val bitmap = Bitmap.createBitmap(CARD_SIZE, CARD_SIZE, Bitmap.Config.ARGB_8888)
         val canvas = Canvas(bitmap)
 
-        // Luxury Champion Gold & Navy Gradient Background
+        val teamPrimary = try { Color.parseColor(championTeam.primaryColorHex) } catch (_: Exception) { Color.parseColor("#F59E0B") }
+        val teamSecondary = try { Color.parseColor(championTeam.secondaryColorHex) } catch (_: Exception) { Color.parseColor("#0F172A") }
+
         val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG)
         val gradient = LinearGradient(
             0f, 0f, CARD_SIZE.toFloat(), CARD_SIZE.toFloat(),
-            intArrayOf(Color.parseColor("#0F172A"), Color.parseColor("#1E1B4B"), Color.parseColor("#090D16")),
+            intArrayOf(Color.parseColor("#090D16"), teamSecondary, Color.parseColor("#0F172A")),
             null,
             Shader.TileMode.CLAMP
         )
         bgPaint.shader = gradient
         canvas.drawRect(0f, 0f, CARD_SIZE.toFloat(), CARD_SIZE.toFloat(), bgPaint)
 
+        val photoPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
+        if (applyVibrantFilter) {
+            val cm = android.graphics.ColorMatrix().apply {
+                setSaturation(1.18f)
+            }
+            photoPaint.colorFilter = android.graphics.ColorMatrixColorFilter(cm)
+        }
+
         val paint = Paint(Paint.ANTI_ALIAS_FLAG)
+
+        fun drawCenterCropBitmap(bmp: Bitmap, dst: RectF) {
+            val srcRatio = bmp.width.toFloat() / bmp.height.coerceAtLeast(1)
+            val dstRatio = dst.width() / dst.height().coerceAtLeast(1f)
+            val srcRect = if (srcRatio > dstRatio) {
+                val cropW = (bmp.height * dstRatio).toInt()
+                val left = ((bmp.width - cropW) / 2).coerceAtLeast(0)
+                Rect(left, 0, left + cropW, bmp.height)
+            } else {
+                val cropH = (bmp.width / dstRatio).toInt()
+                val top = ((bmp.height - cropH) / 2).coerceAtLeast(0)
+                Rect(0, top, bmp.width, top + cropH)
+            }
+            canvas.drawBitmap(bmp, srcRect, dst, photoPaint)
+        }
 
         when (designMode) {
             ChampionDesignMode.FULL_BACKGROUND -> {
                 if (customPhoto != null) {
-                    val enhancedPhoto = ImageEnhancer.enhanceCrestOrPhoto(customPhoto)
-                    val src = android.graphics.Rect(0, 0, enhancedPhoto.width, enhancedPhoto.height)
-                    val dst = RectF(0f, 0f, CARD_SIZE.toFloat(), CARD_SIZE.toFloat())
-                    canvas.drawBitmap(enhancedPhoto, src, dst, paint)
-
-                    // Dark overlay for legible typography
-                    val overlayPaint = Paint().apply {
-                        color = Color.argb(195, 15, 23, 42)
+                    drawCenterCropBitmap(customPhoto, RectF(0f, 0f, CARD_SIZE.toFloat(), CARD_SIZE.toFloat()))
+                    // Subtle top & bottom gradient scrims so the photo stays bright and crisp
+                    val scrimPaint = Paint().apply {
+                        shader = LinearGradient(
+                            0f, 0f, 0f, CARD_SIZE.toFloat(),
+                            intArrayOf(Color.argb(170, 9, 13, 22), Color.argb(35, 9, 13, 22), Color.argb(205, 9, 13, 22)),
+                            floatArrayOf(0f, 0.45f, 1f),
+                            Shader.TileMode.CLAMP
+                        )
                     }
-                    canvas.drawRect(0f, 0f, CARD_SIZE.toFloat(), CARD_SIZE.toFloat(), overlayPaint)
+                    canvas.drawRect(0f, 0f, CARD_SIZE.toFloat(), CARD_SIZE.toFloat(), scrimPaint)
                 }
             }
             ChampionDesignMode.SPLIT_HALF -> {
                 if (customPhoto != null) {
-                    val enhancedPhoto = ImageEnhancer.enhanceCrestOrPhoto(customPhoto)
-                    val src = android.graphics.Rect(0, 0, enhancedPhoto.width, enhancedPhoto.height)
-                    val dst = RectF(50f, 220f, 520f, 880f)
-                    canvas.drawBitmap(enhancedPhoto, src, dst, paint)
+                    val photoRect = RectF(56f, 225f, 520f, 890f)
+                    val clipSave = canvas.save()
+                    val clipPath = Path().apply { addRoundRect(photoRect, 24f, 24f, Path.Direction.CW) }
+                    canvas.clipPath(clipPath)
+                    drawCenterCropBitmap(customPhoto, photoRect)
+                    canvas.restoreToCount(clipSave)
+                } else {
+                    TeamCrestHelper.drawTeamShieldOnAndroidCanvas(canvas, 290f, 540f, 155f, championTeam, context)
                 }
             }
             ChampionDesignMode.CENTERED_CONTAINED -> {
-                // Centered contained photo or shield
+                // Handled below
             }
         }
 
-        // Golden Outer Border Frame
+        // Minimalist Team Accent Border Frame
         val framePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             style = Paint.Style.STROKE
-            strokeWidth = 14f
-            color = Color.parseColor("#F59E0B")
+            strokeWidth = 10f
+            color = teamPrimary
         }
-        canvas.drawRoundRect(RectF(30f, 30f, 1050f, 1050f), 28f, 28f, framePaint)
+        canvas.drawRoundRect(RectF(28f, 28f, 1052f, 1052f), 28f, 28f, framePaint)
 
-        // Inner decorative gold line
-        framePaint.strokeWidth = 3f
-        framePaint.color = Color.parseColor("#B45309")
-        canvas.drawRoundRect(RectF(44f, 44f, 1036f, 1036f), 20f, 20f, framePaint)
-
-        // Trophy / Champion Header
+        // Header
         paint.color = Color.parseColor("#F59E0B")
-        paint.textSize = 34f
+        paint.textSize = 30f
         paint.typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
         paint.textAlign = Paint.Align.CENTER
-        canvas.drawText("★ CAMPEON OFICIAL ★", 540f, 110f, paint)
+        canvas.drawText("★ CAMPEÓN OFICIAL ★", 540f, 104f, paint)
 
-        // Tournament Name
         paint.color = Color.WHITE
         paint.textSize = 42f
-        paint.typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
-        canvas.drawText(tournament.name.uppercase(), 540f, 160f, paint)
+        canvas.drawText(tournament.name.uppercase(), 540f, 156f, paint)
 
-        paint.color = Color.parseColor("#94A3B8")
-        paint.textSize = 22f
+        paint.color = Color.parseColor("#CBD5E1")
+        paint.textSize = 20f
         paint.typeface = Typeface.create(Typeface.DEFAULT, Typeface.NORMAL)
-        canvas.drawText("EDICION ${tournament.edition.uppercase()} • THEBIG FTBOL", 540f, 195f, paint)
+        canvas.drawText("EDICIÓN ${tournament.edition.uppercase()} • THEBIG FÚTBOL", 540f, 192f, paint)
 
         if (designMode == ChampionDesignMode.SPLIT_HALF) {
-            // Right-aligned squad and team details
-            paint.color = Color.parseColor("#F59E0B")
-            paint.textSize = 38f
+            paint.color = teamPrimary
+            paint.textSize = 36f
             paint.typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
             paint.textAlign = Paint.Align.LEFT
-            canvas.drawText(championTeam.name.uppercase(), 560f, 270f, paint)
+            canvas.drawText(championTeam.name.uppercase().take(18), 556f, 275f, paint)
 
             paint.color = Color.WHITE
-            paint.textSize = 22f
-            canvas.drawText("PLANTILLA CAMPEONA", 560f, 310f, paint)
+            paint.textSize = 20f
+            canvas.drawText("PLANTILLA CAMPEONA", 556f, 315f, paint)
 
             paint.textSize = 20f
-            var curY = 350f
+            var curY = 360f
             players.take(14).forEach { p ->
                 if (p.isCaptain) {
                     paint.color = Color.parseColor("#F59E0B")
                     paint.typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
-                    canvas.drawText("#${p.number} ${p.name} (C)", 560f, curY, paint)
+                    canvas.drawText("#${p.number} ${p.name} (C)", 556f, curY, paint)
                 } else {
-                    paint.color = Color.parseColor("#E2E8F0")
+                    paint.color = Color.parseColor("#F8FAFC")
                     paint.typeface = Typeface.create(Typeface.DEFAULT, Typeface.NORMAL)
-                    canvas.drawText("#${p.number} ${p.name}", 560f, curY, paint)
+                    canvas.drawText("#${p.number} ${p.name}", 556f, curY, paint)
                 }
                 curY += 36f
             }
         } else {
-            // Large Crest or Custom Photo in Center
-            val crestCenterY = 360f
+            val crestCenterY = 365f
             if (customPhoto != null && designMode == ChampionDesignMode.CENTERED_CONTAINED) {
-                val enhancedPhoto = ImageEnhancer.enhanceCrestOrPhoto(customPhoto)
-                val destRect = RectF(380f, crestCenterY - 130f, 700f, crestCenterY + 130f)
-                canvas.drawBitmap(enhancedPhoto, null, destRect, paint)
+                val destRect = RectF(365f, crestCenterY - 135f, 715f, crestCenterY + 135f)
+                val save = canvas.save()
+                val clip = Path().apply { addRoundRect(destRect, 24f, 24f, Path.Direction.CW) }
+                canvas.clipPath(clip)
+                drawCenterCropBitmap(customPhoto, destRect)
+                canvas.restoreToCount(save)
+                // Small crest badge in bottom-right corner of photo
+                TeamCrestHelper.drawTeamShieldOnAndroidCanvas(canvas, 695f, crestCenterY + 115f, 38f, championTeam, context)
             } else {
-                drawVectorShield(canvas, 540f, crestCenterY, 100f, championTeam)
+                TeamCrestHelper.drawTeamShieldOnAndroidCanvas(canvas, 540f, crestCenterY, 102f, championTeam, context)
             }
 
-            // Team Name in Big Bold Letters
             paint.color = Color.parseColor("#F59E0B")
-            paint.textSize = 46f
+            paint.textSize = 44f
             paint.typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
             paint.textAlign = Paint.Align.CENTER
-            canvas.drawText(championTeam.name.uppercase(), 540f, 540f, paint)
+            canvas.drawText(championTeam.name.uppercase(), 540f, 548f, paint)
 
             paint.color = Color.WHITE
-            paint.textSize = 24f
-            canvas.drawText("PLANTILLA CAMPEONA", 540f, 590f, paint)
+            paint.textSize = 22f
+            canvas.drawText("PLANTILLA CAMPEONA", 540f, 592f, paint)
 
-            // Two columns of Players
             val col1X = 140f
             val col2X = 580f
-            val pY = 635f
-            val half = (players.size + 1) / 2
+            val pY = 638f
+            val half = (players.take(16).size + 1) / 2
             paint.textAlign = Paint.Align.LEFT
             paint.textSize = 21f
 
@@ -394,20 +420,18 @@ enum class ChampionDesignMode {
                     paint.typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
                     canvas.drawText("#${p.number} ${p.name} (C)", curX, curPlayerY, paint)
                 } else {
-                    paint.color = Color.parseColor("#E2E8F0")
+                    paint.color = Color.parseColor("#F8FAFC")
                     paint.typeface = Typeface.create(Typeface.DEFAULT, Typeface.NORMAL)
                     canvas.drawText("#${p.number} ${p.name}", curX, curPlayerY, paint)
                 }
             }
         }
 
-        // Clean Official Watermark: "TheBiG • [Mes Año]"
-        val badgeY = 990f
         paint.textAlign = Paint.Align.CENTER
         paint.color = Color.parseColor("#F59E0B")
         paint.textSize = 24f
         paint.typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
-        canvas.drawText("TheBiG • ${ChampionAwardInfo.getCurrentMonthYearSpanish()}", 540f, badgeY, paint)
+        canvas.drawText("TheBiG • ${ChampionAwardInfo.getCurrentMonthYearSpanish()}", 540f, 995f, paint)
 
         return bitmap
     }
@@ -716,5 +740,163 @@ enum class ChampionDesignMode {
         drawFooterBrand(canvas)
         return bitmap
     }
+
+    /**
+     * Generates a 1080x1080 HD card depicting the vertical playoff bracket tree (Semifinals -> Finalists -> Grand Final).
+     */
+    fun generateKnockoutTreeBitmap(
+        tournamentName: String,
+        matches: List<Match>,
+        teams: List<Team>,
+        context: Context? = null
+    ): Bitmap {
+        val bitmap = Bitmap.createBitmap(CARD_SIZE, CARD_SIZE, Bitmap.Config.ARGB_8888)
+        val canvas = Canvas(bitmap)
+        val teamMap = teams.associateBy { it.id }
+
+        drawInstagramBackground(canvas)
+        drawWatermarkAndBranding(canvas, tournamentName, "LLAVES DE ELIMINACIÓN DIRECTA")
+
+        val semis = matches.filter { it.roundName.contains("Semi", ignoreCase = true) }
+        val grandFinal = matches.filter {
+            it.roundName.contains("Final", ignoreCase = true) &&
+                !it.roundName.contains("Semi", ignoreCase = true) &&
+                !it.roundName.contains("Cuartos", ignoreCase = true) &&
+                !it.roundName.contains("Octavos", ignoreCase = true) &&
+                !it.roundName.contains("Repechaje", ignoreCase = true)
+        }
+
+        val semi1 = semis.getOrNull(0)
+        val semi2 = semis.getOrNull(1)
+        val finalMatch = grandFinal.firstOrNull()
+
+        fun winnerOf(m: Match?): Long? {
+            if (m == null || m.status != "FINISHED") return null
+            return when {
+                m.homeScore > m.awayScore -> m.homeTeamId
+                m.awayScore > m.homeScore -> m.awayTeamId
+                (m.homePenalties ?: 0) > (m.awayPenalties ?: 0) -> m.homeTeamId
+                (m.awayPenalties ?: 0) > (m.homePenalties ?: 0) -> m.awayTeamId
+                else -> null
+            }
+        }
+
+        val linePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.parseColor("#F59E0B")
+            style = Paint.Style.STROKE
+            strokeWidth = 6f
+            strokeCap = Paint.Cap.ROUND
+        }
+        val cardPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.parseColor("#151D2A")
+            style = Paint.Style.FILL
+        }
+        val textPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.WHITE
+            textAlign = Paint.Align.CENTER
+            typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+        }
+
+        fun drawSemiBox(match: Match?, cx: Float, topY: Float, fallbackTitle: String) {
+            val boxRect = RectF(cx - 210f, topY, cx + 210f, topY + 185f)
+            canvas.drawRoundRect(boxRect, 20f, 20f, cardPaint)
+            val borderP = Paint(linePaint).apply { strokeWidth = 3f; color = Color.parseColor("#334155") }
+            canvas.drawRoundRect(boxRect, 20f, 20f, borderP)
+
+            textPaint.color = Color.parseColor("#38BDF8")
+            textPaint.textSize = 20f
+            canvas.drawText(match?.roundName?.uppercase() ?: fallbackTitle, cx, topY + 34f, textPaint)
+
+            val home = match?.let { teamMap[it.homeTeamId] }
+            val away = match?.let { teamMap[it.awayTeamId] }
+
+            if (home != null) {
+                TeamCrestHelper.drawTeamShieldOnAndroidCanvas(canvas, cx - 120f, topY + 95f, 34f, home, context)
+            }
+            if (away != null) {
+                TeamCrestHelper.drawTeamShieldOnAndroidCanvas(canvas, cx + 120f, topY + 95f, 34f, away, context)
+            }
+
+            textPaint.color = Color.parseColor("#F59E0B")
+            textPaint.textSize = 26f
+            val scoreStr = if (match != null && (match.status == "FINISHED" || match.status == "LIVE")) {
+                "${match.homeScore} - ${match.awayScore}"
+            } else "VS"
+            canvas.drawText(scoreStr, cx, topY + 104f, textPaint)
+
+            textPaint.color = Color.WHITE
+            textPaint.textSize = 18f
+            canvas.drawText(home?.name?.take(12) ?: "TBD", cx - 120f, topY + 158f, textPaint)
+            canvas.drawText(away?.name?.take(12) ?: "TBD", cx + 120f, topY + 158f, textPaint)
+        }
+
+        // Semifinals row
+        drawSemiBox(semi1, 290f, 250f, "SEMIFINAL 1")
+        drawSemiBox(semi2, 790f, 250f, "SEMIFINAL 2")
+
+        // Connectors Semis -> Finalists
+        canvas.drawLine(290f, 435f, 290f, 515f, linePaint)
+        canvas.drawLine(790f, 435f, 790f, 515f, linePaint)
+
+        // Finalist Nodes
+        val f1 = winnerOf(semi1)?.let { teamMap[it] } ?: finalMatch?.let { teamMap[it.homeTeamId] }
+        val f2 = winnerOf(semi2)?.let { teamMap[it] } ?: finalMatch?.let { teamMap[it.awayTeamId] }
+
+        fun drawCircleNode(team: Team?, cx: Float, cy: Float, label: String) {
+            canvas.drawCircle(cx, cy, 56f, cardPaint)
+            canvas.drawCircle(cx, cy, 56f, linePaint)
+            if (team != null) {
+                TeamCrestHelper.drawTeamShieldOnAndroidCanvas(canvas, cx, cy, 38f, team, context)
+            } else {
+                textPaint.color = Color.parseColor("#F59E0B")
+                textPaint.textSize = 40f
+                canvas.drawText("?", cx, cy + 14f, textPaint)
+            }
+            textPaint.color = Color.WHITE
+            textPaint.textSize = 20f
+            canvas.drawText(team?.name?.take(16) ?: label, cx, cy + 84f, textPaint)
+        }
+
+        drawCircleNode(f1, 290f, 570f, "Finalista 1")
+        drawCircleNode(f2, 790f, 570f, "Finalista 2")
+
+        // T-Bracket to Grand Final
+        canvas.drawLine(290f, 670f, 290f, 705f, linePaint)
+        canvas.drawLine(790f, 670f, 790f, 705f, linePaint)
+        canvas.drawLine(290f, 705f, 790f, 705f, linePaint)
+        canvas.drawLine(540f, 705f, 540f, 745f, linePaint)
+
+        // Champion / Final Box
+        val champ = winnerOf(finalMatch)?.let { teamMap[it] }
+        val finalRect = RectF(270f, 745f, 810f, 945f)
+        canvas.drawRoundRect(finalRect, 24f, 24f, cardPaint)
+        canvas.drawRoundRect(finalRect, 24f, 24f, linePaint)
+
+        if (champ != null) {
+            TeamCrestHelper.drawTeamShieldOnAndroidCanvas(canvas, 540f, 815f, 46f, champ, context)
+            textPaint.color = Color.parseColor("#F59E0B")
+            textPaint.textSize = 22f
+            canvas.drawText("CAMPEÓN OFICIAL", 540f, 892f, textPaint)
+            textPaint.color = Color.WHITE
+            textPaint.textSize = 28f
+            canvas.drawText(champ.name.uppercase(), 540f, 926f, textPaint)
+        } else {
+            textPaint.color = Color.parseColor("#F59E0B")
+            textPaint.textSize = 30f
+            canvas.drawText("GRAN FINAL", 540f, 835f, textPaint)
+            textPaint.color = Color.parseColor("#94A3B8")
+            textPaint.textSize = 22f
+            canvas.drawText(
+                if (finalMatch != null) "Partido por disputar" else "Por definir finalistas",
+                540f,
+                880f,
+                textPaint
+            )
+        }
+
+        drawFooterBrand(canvas)
+        return bitmap
+    }
 }
+
 

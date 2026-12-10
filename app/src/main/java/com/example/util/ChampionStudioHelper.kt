@@ -90,8 +90,7 @@ object ChampionStudioHelper {
                 decoded
             }
 
-            // Professional illumination and clarity boost so photos never look dark
-            ImageEnhancer.enhanceCrestOrPhoto(orientedBitmap)
+            orientedBitmap
         } catch (e: Exception) {
             e.printStackTrace()
             null

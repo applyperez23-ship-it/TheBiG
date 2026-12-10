@@ -138,22 +138,20 @@ fun SettingsScreen(
         if (uri != null) {
             scope.launch {
                 try {
-                    val inputStream = context.contentResolver.openInputStream(uri)
-                    val bitmap = android.graphics.BitmapFactory.decodeStream(inputStream)
-                    inputStream?.close()
-                    if (bitmap != null) {
-                        val decoded = TheBiGBackupHelper.decodeQrFromBitmap(bitmap)
-                        if (!decoded.isNullOrBlank()) {
-                            if (decoded.startsWith("{") || decoded.startsWith("UEsD")) {
-                                importTbText = decoded
-                                showImportDialog = true
-                                Toast.makeText(context, "Paquete .tb detectado desde el QR", Toast.LENGTH_SHORT).show()
-                            } else {
-                                Toast.makeText(context, "Contenido QR: $decoded", Toast.LENGTH_LONG).show()
-                            }
+                    val decoded = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                        val bitmap = com.example.util.ImageEnhancer.decodeSampledBitmapWithExif(context, uri, 1280)
+                        bitmap?.let { TheBiGBackupHelper.decodeQrFromBitmap(it) }
+                    }
+                    if (!decoded.isNullOrBlank()) {
+                        if (decoded.startsWith("{") || decoded.startsWith("UEsD")) {
+                            importTbText = decoded
+                            showImportDialog = true
+                            Toast.makeText(context, "Paquete .tb detectado desde el QR", Toast.LENGTH_SHORT).show()
                         } else {
-                            Toast.makeText(context, "No se detectó un código QR válido en la imagen seleccionada", Toast.LENGTH_SHORT).show()
+                            Toast.makeText(context, "Contenido QR: $decoded", Toast.LENGTH_LONG).show()
                         }
+                    } else {
+                        Toast.makeText(context, "No se detectó un código QR válido en la imagen seleccionada", Toast.LENGTH_SHORT).show()
                     }
                 } catch (e: Exception) {
                     Toast.makeText(context, "Error al decodificar la imagen QR", Toast.LENGTH_SHORT).show()
@@ -464,6 +462,89 @@ fun SettingsScreen(
                 }
             }
 
+            // Optional Direct WhatsApp Group Toggle & Link
+            val prefs = remember { context.getSharedPreferences("thebig_prefs", Context.MODE_PRIVATE) }
+            var whatsappEnabled by remember { mutableStateOf(prefs.getBoolean("whatsapp_group_enabled", true)) }
+            var whatsappGroupLink by remember {
+                mutableStateOf(prefs.getString("whatsapp_group_url", "https://chat.whatsapp.com/TheBiGOficial") ?: "https://chat.whatsapp.com/TheBiGOficial")
+            }
+            Card(
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(16.dp),
+                colors = CardDefaults.cardColors(
+                    containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f)
+                )
+            ) {
+                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(42.dp)
+                                    .background(Color(0xFF10B981).copy(alpha = 0.2f), CircleShape),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(Icons.Default.Chat, contentDescription = null, tint = Color(0xFF10B981))
+                            }
+                            Spacer(modifier = Modifier.width(12.dp))
+                            Column {
+                                Text(
+                                    text = "Grupo de WhatsApp (Opcional)",
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 14.sp
+                                )
+                                Text(
+                                    text = if (whatsappEnabled) "Acceso directo visible en torneos" else "Oculto en la interfaz de torneos",
+                                    fontSize = 11.sp,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        }
+                        Switch(
+                            checked = whatsappEnabled,
+                            onCheckedChange = { enabled ->
+                                whatsappEnabled = enabled
+                                prefs.edit().putBoolean("whatsapp_group_enabled", enabled).apply()
+                            },
+                            modifier = Modifier.testTag("whatsapp_group_toggle")
+                        )
+                    }
+
+                    if (whatsappEnabled) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            OutlinedTextField(
+                                value = whatsappGroupLink,
+                                onValueChange = { whatsappGroupLink = it },
+                                label = { Text("Enlace Grupo WhatsApp") },
+                                singleLine = true,
+                                modifier = Modifier.weight(1f)
+                            )
+                            Button(
+                                onClick = {
+                                    prefs.edit().putString("whatsapp_group_url", whatsappGroupLink.trim()).apply()
+                                    WhatsAppShareHelper.openWhatsAppUrl(context, whatsappGroupLink.trim())
+                                },
+                                colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF10B981)),
+                                shape = RoundedCornerShape(10.dp)
+                            ) {
+                                Text("Abrir", fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                            }
+                        }
+                    }
+                }
+            }
+
             // Backup & Restore Database Section (Dedicated .tb File Format)
             Text(
                 text = "Copia de Seguridad y Restauración (.tb)",
@@ -509,11 +590,13 @@ fun SettingsScreen(
                         }
 
                         val tbPickerLauncher = rememberLauncherForActivityResult(
-                            contract = ActivityResultContracts.GetContent()
+                            contract = ActivityResultContracts.OpenDocument()
                         ) { uri: Uri? ->
                             uri?.let { fileUri ->
                                 scope.launch {
-                                    val content = TheBiGBackupHelper.readTbContentFromUri(context, fileUri)
+                                    val content = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                                        TheBiGBackupHelper.readTbContentFromUri(context, fileUri)
+                                    }
                                     if (content.isNotBlank()) {
                                         val conflicts = TheBiGBackupHelper.checkConflicts(TheBiGApp.instance.repository, content)
                                         if (conflicts.hasConflict) {
@@ -539,7 +622,7 @@ fun SettingsScreen(
 
                         OutlinedButton(
                             onClick = {
-                                tbPickerLauncher.launch("*/*")
+                                tbPickerLauncher.launch(arrayOf("*/*"))
                             },
                             modifier = Modifier.weight(1f),
                             shape = RoundedCornerShape(12.dp)
@@ -1152,7 +1235,7 @@ fun DeveloperPanelSection(
             teamCount = app.repository.getAllTeamsOnce().size
             playerCount = app.database.playerDao().getAllPlayersOnce().size
             matchCount = app.database.matchDao().getAllMatchesOnce().size
-            val dbFile = context.getDatabasePath("thebig_database.db")
+            val dbFile = context.getDatabasePath("thebig_football.db")
             dbSizeKb = if (dbFile.exists()) dbFile.length() / 1024 else 0L
         }
     }
@@ -1616,14 +1699,14 @@ fun DeveloperPanelSection(
         val maxMemMb = runtime.maxMemory() / (1024 * 1024)
 
         val dumpText = """
-            === DIAGNÓSTICO OFICIAL THEBIG v1.8 ===
+            === DIAGNÓSTICO OFICIAL THEBIG v1.9 ===
             Dispositivo: ${android.os.Build.MANUFACTURER} ${android.os.Build.MODEL}
             Android: ${android.os.Build.VERSION.RELEASE} (API ${android.os.Build.VERSION.SDK_INT})
             Arquitectura: ${android.os.Build.SUPPORTED_ABIS.firstOrNull() ?: "arm64-v8a"}
             Memoria JVM: ${totalMemMb - freeMemMb}MB / ${maxMemMb}MB Max
             
             BASE DE DATOS ROOM:
-            Versión del Esquema: 7
+            Versión del Esquema: 9
             Tamaño Archivo: ${dbSizeKb} KB
             Torneos Registrados: $tournamentCount
             Clubes Registrados: $teamCount

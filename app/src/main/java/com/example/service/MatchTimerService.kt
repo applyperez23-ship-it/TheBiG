@@ -8,6 +8,9 @@ import android.content.Context
 import android.content.Intent
 import android.os.Build
 import android.os.IBinder
+import android.os.VibrationEffect
+import android.os.Vibrator
+import android.os.VibratorManager
 import androidx.core.app.NotificationCompat
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -22,31 +25,64 @@ data class LiveTimerState(
     val matchId: Long = 0,
     val homeTeamName: String = "",
     val awayTeamName: String = "",
-    val elapsedSeconds: Int = 0,
+    val elapsedSeconds: Int = 0, // Total match seconds across periods
     val totalDurationMinutes: Int = 20,
     val isRunning: Boolean = false,
-    val currentPeriod: String = "1er Tiempo" // "1er Tiempo", "Descanso", "2do Tiempo", "Tiempo Extra", "Penaltis"
+    val currentPeriod: String = "1er Tiempo", // "1er Tiempo", "Descanso", "2do Tiempo", "Finalizado"
+    val addedTimeSeconds: Int = 0, // Configured stoppage time for the active period
+    val addedTimeRemainingSeconds: Int = 0, // Countdown during stoppage time
+    val isInAddedTime: Boolean = false,
+    val periodEndSignalId: Long = 0L, // Incremented on period / added-time end for vibration + UI alert
+    val periodAlertMessage: String? = null
 ) {
     val halfTimeSeconds: Int
-        get() = (totalDurationMinutes * 60) / 2
+        get() = ((totalDurationMinutes.coerceAtLeast(2) * 60) / 2).coerceAtLeast(60)
 
-    val remainingSeconds: Int
-        get() = ((totalDurationMinutes * 60) - elapsedSeconds).coerceAtLeast(0)
+    val periodTotalSeconds: Int
+        get() = halfTimeSeconds
 
-    val formattedElapsed: String
-        get() = "%02d:%02d".format(elapsedSeconds / 60, elapsedSeconds % 60)
+    val periodElapsedSeconds: Int
+        get() = when (currentPeriod) {
+            "2do Tiempo" -> (elapsedSeconds - halfTimeSeconds).coerceIn(0, halfTimeSeconds)
+            "Descanso" -> halfTimeSeconds
+            "Finalizado" -> halfTimeSeconds
+            else -> elapsedSeconds.coerceIn(0, halfTimeSeconds)
+        }
 
-    val formattedRemaining: String
-        get() = "%02d:%02d".format(remainingSeconds / 60, remainingSeconds % 60)
+    val periodRemainingSeconds: Int
+        get() = (periodTotalSeconds - periodElapsedSeconds).coerceAtLeast(0)
 
-    val formattedTotal: String
-        get() = "%02d:00".format(totalDurationMinutes)
+    val formattedPeriodElapsed: String
+        get() = "%02d:%02d".format(periodElapsedSeconds / 60, periodElapsedSeconds % 60)
 
-    /**
-     * Complete referee clock format: "04:37 / 20:00 - Restan 15:23"
-     */
+    val formattedPeriodTotal: String
+        get() = "%02d:%02d".format(periodTotalSeconds / 60, periodTotalSeconds % 60)
+
+    val formattedPeriodRemaining: String
+        get() = "%02d:%02d".format(periodRemainingSeconds / 60, periodRemainingSeconds % 60)
+
+    val formattedAddedTimeTotal: String
+        get() = "+${addedTimeSeconds / 60}'"
+
+    val formattedAddedTimeRemaining: String
+        get() = "%02d:%02d".format(addedTimeRemainingSeconds / 60, addedTimeRemainingSeconds % 60)
+
+    val primaryClockDisplay: String
+        get() = "$formattedPeriodElapsed / $formattedPeriodTotal"
+
+    val remainingClockDisplay: String
+        get() = if (isInAddedTime && addedTimeRemainingSeconds > 0) {
+            "Añadido: $formattedAddedTimeRemaining"
+        } else {
+            "Restan $formattedPeriodRemaining"
+        }
+
     val fullClockDisplay: String
-        get() = "$formattedElapsed / $formattedTotal - Restan $formattedRemaining"
+        get() = if (isInAddedTime && addedTimeRemainingSeconds > 0) {
+            "$primaryClockDisplay (+$formattedAddedTimeRemaining)"
+        } else {
+            "$primaryClockDisplay • $remainingClockDisplay"
+        }
 }
 
 class MatchTimerService : Service() {
@@ -70,13 +106,14 @@ class MatchTimerService : Service() {
                 val matchId = intent.getLongExtra(EXTRA_MATCH_ID, 0)
                 val home = intent.getStringExtra(EXTRA_HOME_NAME) ?: ""
                 val away = intent.getStringExtra(EXTRA_AWAY_NAME) ?: ""
-                val duration = intent.getIntExtra(EXTRA_DURATION, 20)
-                val elapsed = intent.getIntExtra(EXTRA_ELAPSED, 0)
+                val duration = intent.getIntExtra(EXTRA_DURATION, 20).coerceAtLeast(2)
+                val elapsed = intent.getIntExtra(EXTRA_ELAPSED, 0).coerceAtLeast(0)
                 val halfTime = (duration * 60) / 2
+                val savedPeriod = intent.getStringExtra(EXTRA_PERIOD)
                 val period = when {
                     elapsed >= duration * 60 -> "Finalizado"
-                    elapsed > halfTime -> "2do Tiempo"
-                    elapsed == halfTime -> "Descanso"
+                    savedPeriod == "SECOND_HALF" || elapsed > halfTime -> "2do Tiempo"
+                    savedPeriod == "HALF_TIME" || elapsed == halfTime -> "Descanso"
                     else -> "1er Tiempo"
                 }
 
@@ -86,11 +123,17 @@ class MatchTimerService : Service() {
                     awayTeamName = away,
                     totalDurationMinutes = duration,
                     elapsedSeconds = elapsed,
-                    isRunning = true,
-                    currentPeriod = period
+                    isRunning = period != "Descanso" && period != "Finalizado",
+                    currentPeriod = period,
+                    addedTimeSeconds = 0,
+                    addedTimeRemainingSeconds = 0,
+                    isInAddedTime = false,
+                    periodAlertMessage = null
                 )
                 startForeground(NOTIFICATION_ID, buildNotification(_timerState.value))
-                startTimer()
+                if (_timerState.value.isRunning) {
+                    startTimer()
+                }
             }
             ACTION_PAUSE -> {
                 pauseTimer()
@@ -102,18 +145,35 @@ class MatchTimerService : Service() {
                 val current = _timerState.value
                 val halfTime = current.halfTimeSeconds
                 _timerState.value = current.copy(
-                    elapsedSeconds = if (current.elapsedSeconds < halfTime) halfTime else current.elapsedSeconds,
+                    elapsedSeconds = halfTime,
                     currentPeriod = "2do Tiempo",
-                    isRunning = true
+                    isRunning = true,
+                    addedTimeSeconds = 0,
+                    addedTimeRemainingSeconds = 0,
+                    isInAddedTime = false,
+                    periodAlertMessage = null
                 )
+                notificationManager.notify(NOTIFICATION_ID, buildNotification(_timerState.value))
                 startTimer()
             }
             ACTION_ADD_TIME -> {
-                val secondsToAdd = intent.getIntExtra(EXTRA_SECONDS_TO_ADD, 60)
+                val secondsDelta = intent.getIntExtra(EXTRA_SECONDS_TO_ADD, 60)
                 val current = _timerState.value
-                val updatedElapsed = (current.elapsedSeconds + secondsToAdd).coerceAtLeast(0)
-                _timerState.value = current.copy(elapsedSeconds = updatedElapsed)
+                val newAddedTotal = (current.addedTimeSeconds + secondsDelta).coerceAtLeast(0)
+                val newAddedRemaining = if (current.isInAddedTime) {
+                    (current.addedTimeRemainingSeconds + secondsDelta).coerceAtLeast(0)
+                } else {
+                    newAddedTotal
+                }
+                _timerState.value = current.copy(
+                    addedTimeSeconds = newAddedTotal,
+                    addedTimeRemainingSeconds = newAddedRemaining,
+                    periodAlertMessage = null
+                )
                 notificationManager.notify(NOTIFICATION_ID, buildNotification(_timerState.value))
+            }
+            ACTION_DISMISS_ALERT -> {
+                _timerState.value = _timerState.value.copy(periodAlertMessage = null)
             }
             ACTION_STOP -> {
                 stopTimer()
@@ -131,24 +191,118 @@ class MatchTimerService : Service() {
             while (_timerState.value.isRunning) {
                 delay(1000)
                 val current = _timerState.value
-                val newElapsed = current.elapsedSeconds + 1
-                val halfTime = current.halfTimeSeconds
+                if (!current.isRunning) break
 
-                // Automatically switch to Descanso (Half-time) when reaching halfTime
-                if (current.currentPeriod == "1er Tiempo" && newElapsed >= halfTime) {
-                    _timerState.value = current.copy(
-                        elapsedSeconds = halfTime,
-                        currentPeriod = "Descanso",
-                        isRunning = false
-                    )
-                    notificationManager.notify(NOTIFICATION_ID, buildNotification(_timerState.value))
-                    break
+                val halfTime = current.halfTimeSeconds
+                val fullTime = halfTime * 2
+
+                if (current.isInAddedTime) {
+                    val nextAddedRem = (current.addedTimeRemainingSeconds - 1).coerceAtLeast(0)
+                    if (nextAddedRem <= 0) {
+                        vibratePeriodEnd()
+                        val nextPeriod = if (current.currentPeriod == "1er Tiempo") "Descanso" else "Finalizado"
+                        val msg = if (nextPeriod == "Descanso") {
+                            "Fin del 1er Tiempo (+${current.addedTimeSeconds / 60}' añadido completado)"
+                        } else {
+                            "Fin del Partido (+${current.addedTimeSeconds / 60}' añadido completado)"
+                        }
+                        _timerState.value = current.copy(
+                            isRunning = false,
+                            isInAddedTime = false,
+                            addedTimeRemainingSeconds = 0,
+                            addedTimeSeconds = 0,
+                            currentPeriod = nextPeriod,
+                            periodEndSignalId = System.currentTimeMillis(),
+                            periodAlertMessage = msg
+                        )
+                        notificationManager.notify(NOTIFICATION_ID, buildNotification(_timerState.value))
+                        break
+                    } else {
+                        _timerState.value = current.copy(addedTimeRemainingSeconds = nextAddedRem)
+                        notificationManager.notify(NOTIFICATION_ID, buildNotification(_timerState.value))
+                    }
+                    continue
                 }
 
-                val period = if (newElapsed > halfTime) "2do Tiempo" else "1er Tiempo"
-                _timerState.value = current.copy(elapsedSeconds = newElapsed, currentPeriod = period)
+                val newElapsed = current.elapsedSeconds + 1
+
+                // End of 1st Half regulation time
+                if (current.currentPeriod == "1er Tiempo" && newElapsed >= halfTime) {
+                    vibratePeriodEnd()
+                    if (current.addedTimeSeconds > 0) {
+                        _timerState.value = current.copy(
+                            elapsedSeconds = halfTime,
+                            isInAddedTime = true,
+                            addedTimeRemainingSeconds = current.addedTimeSeconds,
+                            periodEndSignalId = System.currentTimeMillis(),
+                            periodAlertMessage = "Tiempo reglamentario del 1er Tiempo cumplido • Corriendo +${current.addedTimeSeconds / 60}' añadido"
+                        )
+                        notificationManager.notify(NOTIFICATION_ID, buildNotification(_timerState.value))
+                    } else {
+                        _timerState.value = current.copy(
+                            elapsedSeconds = halfTime,
+                            currentPeriod = "Descanso",
+                            isRunning = false,
+                            periodEndSignalId = System.currentTimeMillis(),
+                            periodAlertMessage = "¡Fin del 1er Tiempo! Pulsa 'Iniciar 2do Tiempo' cuando estés listo."
+                        )
+                        notificationManager.notify(NOTIFICATION_ID, buildNotification(_timerState.value))
+                        break
+                    }
+                    continue
+                }
+
+                // End of 2nd Half regulation time
+                if (current.currentPeriod == "2do Tiempo" && newElapsed >= fullTime) {
+                    vibratePeriodEnd()
+                    if (current.addedTimeSeconds > 0) {
+                        _timerState.value = current.copy(
+                            elapsedSeconds = fullTime,
+                            isInAddedTime = true,
+                            addedTimeRemainingSeconds = current.addedTimeSeconds,
+                            periodEndSignalId = System.currentTimeMillis(),
+                            periodAlertMessage = "Tiempo reglamentario del 2do Tiempo cumplido • Corriendo +${current.addedTimeSeconds / 60}' añadido"
+                        )
+                        notificationManager.notify(NOTIFICATION_ID, buildNotification(_timerState.value))
+                    } else {
+                        _timerState.value = current.copy(
+                            elapsedSeconds = fullTime,
+                            currentPeriod = "Finalizado",
+                            isRunning = false,
+                            periodEndSignalId = System.currentTimeMillis(),
+                            periodAlertMessage = "¡Tiempo reglamentario finalizado!"
+                        )
+                        notificationManager.notify(NOTIFICATION_ID, buildNotification(_timerState.value))
+                        break
+                    }
+                    continue
+                }
+
+                _timerState.value = current.copy(elapsedSeconds = newElapsed)
                 notificationManager.notify(NOTIFICATION_ID, buildNotification(_timerState.value))
             }
+        }
+    }
+
+    private fun vibratePeriodEnd() {
+        try {
+            val vibrator = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                val vm = getSystemService(Context.VIBRATOR_MANAGER_SERVICE) as? VibratorManager
+                vm?.defaultVibrator
+            } else {
+                @Suppress("DEPRECATION")
+                getSystemService(Context.VIBRATOR_SERVICE) as? Vibrator
+            }
+            if (vibrator != null && vibrator.hasVibrator()) {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                    val pattern = longArrayOf(0, 300, 150, 300, 150, 450)
+                    vibrator.vibrate(VibrationEffect.createWaveform(pattern, -1))
+                } else {
+                    @Suppress("DEPRECATION")
+                    vibrator.vibrate(longArrayOf(0, 300, 150, 300), -1)
+                }
+            }
+        } catch (_: Exception) {
         }
     }
 
@@ -161,8 +315,13 @@ class MatchTimerService : Service() {
     private fun resumeTimer() {
         val current = _timerState.value
         val period = if (current.currentPeriod == "Descanso") "2do Tiempo" else current.currentPeriod
-        _timerState.value = current.copy(isRunning = true, currentPeriod = period)
-        startTimer()
+        _timerState.value = current.copy(
+            isRunning = period != "Finalizado",
+            currentPeriod = period,
+            periodAlertMessage = null
+        )
+        notificationManager.notify(NOTIFICATION_ID, buildNotification(_timerState.value))
+        if (_timerState.value.isRunning) startTimer()
     }
 
     private fun stopTimer() {
@@ -185,13 +344,13 @@ class MatchTimerService : Service() {
 
     private fun buildNotification(state: LiveTimerState): Notification {
         val title = "${state.homeTeamName} vs ${state.awayTeamName}"
-        val content = "${state.fullClockDisplay} (${state.currentPeriod})"
+        val content = "${state.fullClockDisplay} • ${state.currentPeriod}"
 
         val builder = NotificationCompat.Builder(this, CHANNEL_ID)
             .setContentTitle(title)
             .setContentText(content)
             .setSmallIcon(android.R.drawable.ic_media_play)
-            .setOngoing(true)
+            .setOngoing(state.isRunning)
             .setSilent(true)
             .setPriority(NotificationCompat.PRIORITY_LOW)
             .setCategory(NotificationCompat.CATEGORY_STATUS)
@@ -213,6 +372,7 @@ class MatchTimerService : Service() {
         const val ACTION_RESUME = "com.example.service.ACTION_RESUME"
         const val ACTION_START_SECOND_HALF = "com.example.service.ACTION_START_SECOND_HALF"
         const val ACTION_ADD_TIME = "com.example.service.ACTION_ADD_TIME"
+        const val ACTION_DISMISS_ALERT = "com.example.service.ACTION_DISMISS_ALERT"
         const val ACTION_STOP = "com.example.service.ACTION_STOP"
 
         const val EXTRA_MATCH_ID = "extra_match_id"

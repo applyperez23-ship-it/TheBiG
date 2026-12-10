@@ -103,23 +103,99 @@ object ImageEnhancer {
     }
 
     /**
-     * Reads a chosen image URI, enhances its sharpness and contrast with AI filter,
-     * and saves it into local app storage, returning the absolute path.
+     * Decodes a sampled bitmap from any Uri (content:// or file://) and fixes EXIF rotation
+     * so portraits/gallery photos never render rotated or upside-down.
+     */
+    fun decodeSampledBitmapWithExif(context: Context, uri: Uri, maxDim: Int = 720): Bitmap? {
+        return try {
+            val boundsOpts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            context.contentResolver.openInputStream(uri)?.use { stream ->
+                BitmapFactory.decodeStream(stream, null, boundsOpts)
+            }
+            var inSampleSize = 1
+            while (boundsOpts.outWidth / inSampleSize > maxDim || boundsOpts.outHeight / inSampleSize > maxDim) {
+                inSampleSize *= 2
+            }
+            val decodeOpts = BitmapFactory.Options().apply {
+                this.inSampleSize = inSampleSize
+                this.inPreferredConfig = Bitmap.Config.ARGB_8888
+            }
+            val rawBitmap = context.contentResolver.openInputStream(uri)?.use { stream ->
+                BitmapFactory.decodeStream(stream, null, decodeOpts)
+            } ?: return null
+
+            val orientation = try {
+                context.contentResolver.openInputStream(uri)?.use { exifStream ->
+                    android.media.ExifInterface(exifStream).getAttributeInt(
+                        android.media.ExifInterface.TAG_ORIENTATION,
+                        android.media.ExifInterface.ORIENTATION_NORMAL
+                    )
+                } ?: android.media.ExifInterface.ORIENTATION_NORMAL
+            } catch (_: Exception) {
+                android.media.ExifInterface.ORIENTATION_NORMAL
+            }
+
+            val matrix = android.graphics.Matrix()
+            when (orientation) {
+                android.media.ExifInterface.ORIENTATION_ROTATE_90 -> matrix.postRotate(90f)
+                android.media.ExifInterface.ORIENTATION_ROTATE_180 -> matrix.postRotate(180f)
+                android.media.ExifInterface.ORIENTATION_ROTATE_270 -> matrix.postRotate(270f)
+                android.media.ExifInterface.ORIENTATION_FLIP_HORIZONTAL -> matrix.preScale(-1f, 1f)
+                android.media.ExifInterface.ORIENTATION_FLIP_VERTICAL -> matrix.preScale(1f, -1f)
+            }
+
+            if (!matrix.isIdentity) {
+                val rotated = Bitmap.createBitmap(rawBitmap, 0, 0, rawBitmap.width, rawBitmap.height, matrix, true)
+                if (rotated != rawBitmap) rawBitmap.recycle()
+                rotated
+            } else {
+                rawBitmap
+            }
+        } catch (e: Exception) {
+            e.printStackTrace()
+            null
+        }
+    }
+
+    /**
+     * Copies a picked photo/player photo to app-private internal storage with EXIF orientation fixed
+     * and downsampled to maxDim, returning file:// Uri string.
+     */
+    fun copyAndNormalizePhotoToInternal(
+        context: Context,
+        sourceUri: Uri,
+        subDir: String = "player_photos",
+        prefix: String = "photo",
+        maxDim: Int = 480
+    ): String? {
+        return try {
+            val bmp = decodeSampledBitmapWithExif(context, sourceUri, maxDim) ?: return null
+            val dir = File(context.filesDir, subDir).apply { if (!exists()) mkdirs() }
+            val destFile = File(dir, "${prefix}_${System.currentTimeMillis()}.png")
+            FileOutputStream(destFile).use { out ->
+                bmp.compress(Bitmap.CompressFormat.PNG, 92, out)
+            }
+            Uri.fromFile(destFile).toString()
+        } catch (e: Exception) {
+            e.printStackTrace()
+            null
+        }
+    }
+
+    /**
+     * Reads a chosen image URI, fixes EXIF orientation, enhances its sharpness and contrast with AI filter,
+     * and saves it into local app storage, returning the file:// URI string.
      */
     fun processAndSaveEnhancedUri(context: Context, sourceUri: Uri): String? {
         return try {
-            val inputStream = context.contentResolver.openInputStream(sourceUri) ?: return null
-            val originalBitmap = BitmapFactory.decodeStream(inputStream)
-            inputStream.close()
-            if (originalBitmap == null) return null
-
+            val originalBitmap = decodeSampledBitmapWithExif(context, sourceUri, maxDim = 512) ?: return null
             val enhanced = enhanceCrestOrPhoto(originalBitmap)
             val dir = File(context.filesDir, "enhanced_crests").apply { if (!exists()) mkdirs() }
             val destFile = File(dir, "enhanced_${System.currentTimeMillis()}.png")
             FileOutputStream(destFile).use { out ->
-                enhanced.compress(Bitmap.CompressFormat.PNG, 100, out)
+                enhanced.compress(Bitmap.CompressFormat.PNG, 95, out)
             }
-            destFile.absolutePath
+            Uri.fromFile(destFile).toString()
         } catch (e: Exception) {
             e.printStackTrace()
             null

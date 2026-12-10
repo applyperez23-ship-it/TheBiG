@@ -27,6 +27,9 @@ interface TournamentTeamDao {
     @Query("UPDATE tournament_teams SET feePaid = :feePaid WHERE tournamentId = :tournamentId AND teamId = :teamId")
     suspend fun updateTournamentTeamFee(tournamentId: Long, teamId: Long, feePaid: Boolean)
 
+    @Query("UPDATE tournament_teams SET isWithdrawn = :withdrawn WHERE tournamentId = :tournamentId AND teamId = :teamId")
+    suspend fun setTeamWithdrawn(tournamentId: Long, teamId: Long, withdrawn: Boolean)
+
     @Query("SELECT * FROM tournament_teams")
     suspend fun getAllCrossRefsOnce(): List<TournamentTeamCrossRef>
 }

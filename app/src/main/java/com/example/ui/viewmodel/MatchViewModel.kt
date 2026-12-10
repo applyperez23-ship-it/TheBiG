@@ -111,10 +111,31 @@ class MatchViewModel(private val repository: TheBiGRepository) : ViewModel() {
         context.startService(intent)
     }
 
+    fun dismissTimerAlert(context: Context) {
+        val intent = Intent(context, MatchTimerService::class.java).apply {
+            action = MatchTimerService.ACTION_DISMISS_ALERT
+        }
+        context.startService(intent)
+    }
+
+    fun syncClockToMatch(matchId: Long, elapsedSeconds: Int, periodLabel: String) {
+        viewModelScope.launch {
+            val m = repository.getMatchOnce(matchId) ?: return@launch
+            val periodKey = when (periodLabel) {
+                "Descanso" -> "HALF_TIME"
+                "2do Tiempo" -> "SECOND_HALF"
+                else -> "FIRST_HALF"
+            }
+            if (m.elapsedSeconds != elapsedSeconds || m.currentPeriod != periodKey) {
+                repository.updateMatch(m.copy(elapsedSeconds = elapsedSeconds, currentPeriod = periodKey))
+            }
+        }
+    }
+
     fun finishMatch(context: Context, matchId: Long, elapsedSeconds: Int) {
         viewModelScope.launch {
             val m = repository.getMatchOnce(matchId) ?: return@launch
-            repository.updateMatch(m.copy(status = "FINISHED", elapsedSeconds = elapsedSeconds))
+            repository.updateMatch(m.copy(status = "FINISHED", elapsedSeconds = elapsedSeconds, currentPeriod = "SECOND_HALF"))
             val intent = Intent(context, MatchTimerService::class.java).apply {
                 action = MatchTimerService.ACTION_STOP
             }

@@ -1,5 +1,7 @@
 package com.example.ui.components
 
+import android.graphics.Bitmap
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -9,7 +11,6 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
@@ -20,123 +21,140 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ArrowDownward
 import androidx.compose.material.icons.filled.EmojiEvents
-import androidx.compose.material.icons.filled.HelpOutline
-import androidx.compose.material.icons.filled.SportsSoccer
+import androidx.compose.material.icons.filled.Share
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
-import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.data.local.entity.Match
 import com.example.data.local.entity.Team
+import com.example.domain.rules.TournamentScheduler
+import com.example.util.GraphicCardGenerator
 import com.example.util.TeamCrestView
 
 /**
- * Vertical continuous knockout bracket tree faithfully based on user sketch 96_sin_t_tulo_20261103131033_3f5ed78d.png.
- * Shows facing semifinal crests converging into finalist circles (?),
- * and converging downwards into the Grand Final Trophy circle.
+ * Vertical continuous knockout bracket tree:
+ * Clean facing quarter/semifinal cards -> U-bracket connectors -> Finalist circles ('?' or crest) -> T-bracket -> Grand Final Trophy.
+ * Supports single-leg and Ida/Vuelta aggregate series seamlessly.
  */
 @Composable
 fun VerticalKnockoutTreeFlow(
     matches: List<Match>,
     teams: List<Team>,
+    tournamentName: String = "Torneo",
     onMatchClick: (Long) -> Unit
 ) {
+    val context = LocalContext.current
     val teamMap = remember(teams) { teams.associateBy { it.id } }
+    var exportTreeBitmap by remember { mutableStateOf<Bitmap?>(null) }
 
     val repechaje = matches.filter {
         it.roundName.contains("Repechaje", ignoreCase = true) ||
-        it.roundName.contains("Playoff", ignoreCase = true)
+            it.roundName.contains("Playoff", ignoreCase = true) ||
+            it.roundName.contains("Previa", ignoreCase = true)
     }
     val quarters = matches.filter { it.roundName.contains("Cuartos", ignoreCase = true) }
     val semis = matches.filter { it.roundName.contains("Semi", ignoreCase = true) }
     val grandFinal = matches.filter {
         it.roundName.contains("Final", ignoreCase = true) &&
-        !it.roundName.contains("Semi", ignoreCase = true) &&
-        !it.roundName.contains("Cuartos", ignoreCase = true) &&
-        !it.roundName.contains("Octavos", ignoreCase = true) &&
-        !it.roundName.contains("Repechaje", ignoreCase = true)
+            !it.roundName.contains("Semi", ignoreCase = true) &&
+            !it.roundName.contains("Cuartos", ignoreCase = true) &&
+            !it.roundName.contains("Octavos", ignoreCase = true) &&
+            !it.roundName.contains("Repechaje", ignoreCase = true)
     }
 
     val hasAnyKnockout = repechaje.isNotEmpty() || quarters.isNotEmpty() || semis.isNotEmpty() || grandFinal.isNotEmpty()
-
     if (!hasAnyKnockout) return
+
+    val semiSeries = remember(semis) { groupMatchesIntoSeries(semis) }
+    val quarterSeries = remember(quarters) { groupMatchesIntoSeries(quarters) }
+    val repechajeSeries = remember(repechaje) { groupMatchesIntoSeries(repechaje) }
 
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(vertical = 12.dp),
+            .padding(vertical = 8.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.spacedBy(14.dp)
+        verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
-        // Classification indicator header
-        Card(
-            modifier = Modifier.fillMaxWidth(),
-            shape = RoundedCornerShape(12.dp),
-            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.25f))
+        // Compact header + share bracket action (no giant banner)
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 4.dp),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
         ) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(10.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.Center
+            Text(
+                text = "Cuadro de Eliminatorias",
+                fontWeight = FontWeight.Black,
+                fontSize = 14.sp,
+                color = MaterialTheme.colorScheme.primary
+            )
+            IconButton(
+                onClick = {
+                    exportTreeBitmap = GraphicCardGenerator.generateKnockoutTreeBitmap(
+                        tournamentName = tournamentName,
+                        matches = matches,
+                        teams = teams,
+                        context = context
+                    )
+                },
+                modifier = Modifier.testTag("export_knockout_tree_button")
             ) {
-                Icon(Icons.Default.ArrowDownward, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(18.dp))
-                Spacer(modifier = Modifier.width(6.dp))
-                Text(
-                    text = "ÁRBOL DE ELIMINACIÓN DIRECTA (PLAYOFFS)",
-                    fontWeight = FontWeight.Black,
-                    fontSize = 11.sp,
-                    color = MaterialTheme.colorScheme.primary
+                Icon(
+                    imageVector = Icons.Default.Share,
+                    contentDescription = "Exportar Llaves",
+                    tint = Color(0xFFF59E0B),
+                    modifier = Modifier.size(20.dp)
                 )
-                Spacer(modifier = Modifier.width(6.dp))
-                Icon(Icons.Default.ArrowDownward, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(18.dp))
             }
         }
 
-        // Section: Repechaje (if present)
-        if (repechaje.isNotEmpty()) {
-            PhaseHeaderBadge("REPECHAJE Y PLAYOFFS PREVIOS")
-            repechaje.forEach { m ->
-                KnockoutMatchCard(match = m, teamMap = teamMap, onMatchClick = onMatchClick)
+        if (repechajeSeries.isNotEmpty()) {
+            PhaseHeaderBadge("REPECHAJE / PREVIA")
+            repechajeSeries.forEach { series ->
+                KnockoutSeriesCard(series = series, teamMap = teamMap, onMatchClick = onMatchClick)
             }
             PhaseConnectorArrow()
         }
 
-        // Section: Cuartos de Final (if present)
-        if (quarters.isNotEmpty()) {
+        if (quarterSeries.isNotEmpty()) {
             PhaseHeaderBadge("CUARTOS DE FINAL")
-            quarters.forEach { m ->
-                KnockoutMatchCard(match = m, teamMap = teamMap, onMatchClick = onMatchClick)
+            quarterSeries.forEach { series ->
+                KnockoutSeriesCard(series = series, teamMap = teamMap, onMatchClick = onMatchClick)
             }
             PhaseConnectorArrow()
         }
 
-        // Main Tree Structure (Semifinales -> Finalist Circles '?' -> Grand Final Trophy Circle)
-        PhaseHeaderBadge("FASE FINAL: SEMIFINALES Y COPA", isGold = true)
-
+        // Main Vertical Tree: Semis -> Finalist Nodes -> Trophy Node
         Card(
             modifier = Modifier.fillMaxWidth(),
-            shape = RoundedCornerShape(16.dp),
-            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f))
+            shape = RoundedCornerShape(18.dp),
+            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.3f)),
+            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
         ) {
             Column(
                 modifier = Modifier
@@ -144,104 +162,97 @@ fun VerticalKnockoutTreeFlow(
                     .padding(14.dp),
                 horizontalAlignment = Alignment.CenterHorizontally
             ) {
-                // Determine Semi 1 and Semi 2
-                val semi1 = semis.getOrNull(0)
-                val semi2 = semis.getOrNull(1)
+                val semiSeries1 = semiSeries.getOrNull(0).orEmpty()
+                val semiSeries2 = semiSeries.getOrNull(1).orEmpty()
 
-                val semi1WinnerId = semi1?.let { calculateWinnerId(it) }
-                val semi2WinnerId = semi2?.let { calculateWinnerId(it) }
-
-                val finalist1Team = semi1WinnerId?.let { teamMap[it] }
-                val finalist2Team = semi2WinnerId?.let { teamMap[it] }
+                val semi1WinnerId = if (semiSeries1.isNotEmpty()) TournamentScheduler.calculateSeriesWinnerId(semiSeries1) else null
+                val semi2WinnerId = if (semiSeries2.isNotEmpty()) TournamentScheduler.calculateSeriesWinnerId(semiSeries2) else null
 
                 val finalMatch = grandFinal.firstOrNull()
+                val finalist1Team = semi1WinnerId?.let { teamMap[it] } ?: finalMatch?.let { teamMap[it.homeTeamId] }
+                val finalist2Team = semi2WinnerId?.let { teamMap[it] } ?: finalMatch?.let { teamMap[it.awayTeamId] }
+
                 val championId = finalMatch?.let { calculateWinnerId(it) }
                 val championTeam = championId?.let { teamMap[it] }
 
-                // TOP ROW: Two Semifinal Pairings Facing Each Other
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.Top
-                ) {
-                    // Semifinal 1 (Left Branch)
-                    Column(
-                        modifier = Modifier.weight(1f),
-                        horizontalAlignment = Alignment.CenterHorizontally
-                    ) {
-                        Text(
-                            text = semi1?.roundName ?: "Semifinal 1",
-                            fontSize = 11.sp,
-                            fontWeight = FontWeight.Bold,
-                            color = MaterialTheme.colorScheme.primary
-                        )
-                        Spacer(modifier = Modifier.height(6.dp))
-                        FacingMatchHeader(
-                            match = semi1,
+                // TOP ROW: Two Semifinals (or 1 Semifinal in 3-team Mixed mode)
+                if (semiSeries2.isEmpty() && semiSeries1.isNotEmpty()) {
+                    // Single semifinal (3-team Mixed: 2º vs 3º -> Winner vs 1º)
+                    Box(modifier = Modifier.fillMaxWidth(0.72f)) {
+                        FacingSeriesHeader(
+                            series = semiSeries1,
+                            fallbackTitle = "Semifinal",
                             teamMap = teamMap,
                             onMatchClick = onMatchClick
                         )
                     }
-
-                    Spacer(modifier = Modifier.width(10.dp))
-
-                    // Semifinal 2 (Right Branch)
-                    Column(
-                        modifier = Modifier.weight(1f),
-                        horizontalAlignment = Alignment.CenterHorizontally
+                    PhaseConnectorArrow()
+                } else {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        verticalAlignment = Alignment.Top
                     ) {
-                        Text(
-                            text = semi2?.roundName ?: "Semifinal 2",
-                            fontSize = 11.sp,
-                            fontWeight = FontWeight.Bold,
-                            color = MaterialTheme.colorScheme.primary
-                        )
-                        Spacer(modifier = Modifier.height(6.dp))
-                        FacingMatchHeader(
-                            match = semi2,
-                            teamMap = teamMap,
-                            onMatchClick = onMatchClick
-                        )
+                        Column(
+                            modifier = Modifier.weight(1f),
+                            horizontalAlignment = Alignment.CenterHorizontally
+                        ) {
+                            FacingSeriesHeader(
+                                series = semiSeries1,
+                                fallbackTitle = "Semifinal 1",
+                                teamMap = teamMap,
+                                onMatchClick = onMatchClick
+                            )
+                        }
+
+                        Column(
+                            modifier = Modifier.weight(1f),
+                            horizontalAlignment = Alignment.CenterHorizontally
+                        ) {
+                            FacingSeriesHeader(
+                                series = semiSeries2,
+                                fallbackTitle = "Semifinal 2",
+                                teamMap = teamMap,
+                                onMatchClick = onMatchClick
+                            )
+                        }
+                    }
+
+                    // U-Bracket Connectors Semis -> Finalist Circles
+                    Canvas(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(32.dp)
+                    ) {
+                        val lineColor = Color(0xFFF59E0B)
+                        val stroke = Stroke(width = 2.8.dp.toPx(), cap = StrokeCap.Round)
+                        val leftCenterX = size.width * 0.25f
+                        val rightCenterX = size.width * 0.75f
+                        val branchSpread = size.width * 0.14f
+
+                        val pathLeft = Path().apply {
+                            moveTo(leftCenterX - branchSpread, 0f)
+                            lineTo(leftCenterX - branchSpread, size.height * 0.48f)
+                            lineTo(leftCenterX + branchSpread, size.height * 0.48f)
+                            lineTo(leftCenterX + branchSpread, 0f)
+                            moveTo(leftCenterX, size.height * 0.48f)
+                            lineTo(leftCenterX, size.height)
+                        }
+                        drawPath(pathLeft, lineColor, style = stroke)
+
+                        val pathRight = Path().apply {
+                            moveTo(rightCenterX - branchSpread, 0f)
+                            lineTo(rightCenterX - branchSpread, size.height * 0.48f)
+                            lineTo(rightCenterX + branchSpread, size.height * 0.48f)
+                            lineTo(rightCenterX + branchSpread, 0f)
+                            moveTo(rightCenterX, size.height * 0.48f)
+                            lineTo(rightCenterX, size.height)
+                        }
+                        drawPath(pathRight, lineColor, style = stroke)
                     }
                 }
 
-                // Connector lines from Semis to Finalist Circles
-                Canvas(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(34.dp)
-                ) {
-                    val lineColor = Color(0xFFF59E0B)
-                    val stroke = Stroke(width = 3.dp.toPx(), cap = StrokeCap.Round)
-
-                    val leftCenterX = size.width * 0.25f
-                    val rightCenterX = size.width * 0.75f
-                    val branchSpread = size.width * 0.16f
-
-                    // Left U-Bracket down to stem
-                    val pathLeft = Path().apply {
-                        moveTo(leftCenterX - branchSpread, 0f)
-                        lineTo(leftCenterX - branchSpread, size.height * 0.5f)
-                        lineTo(leftCenterX + branchSpread, size.height * 0.5f)
-                        lineTo(leftCenterX + branchSpread, 0f)
-                        moveTo(leftCenterX, size.height * 0.5f)
-                        lineTo(leftCenterX, size.height)
-                    }
-                    drawPath(pathLeft, lineColor, style = stroke)
-
-                    // Right U-Bracket down to stem
-                    val pathRight = Path().apply {
-                        moveTo(rightCenterX - branchSpread, 0f)
-                        lineTo(rightCenterX - branchSpread, size.height * 0.5f)
-                        lineTo(rightCenterX + branchSpread, size.height * 0.5f)
-                        lineTo(rightCenterX + branchSpread, 0f)
-                        moveTo(rightCenterX, size.height * 0.5f)
-                        lineTo(rightCenterX, size.height)
-                    }
-                    drawPath(pathRight, lineColor, style = stroke)
-                }
-
-                // MIDDLE ROW: Two Finalist Circles ('?' or Winner Crest)
+                // MIDDLE ROW: Finalist Nodes
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
@@ -252,7 +263,7 @@ fun VerticalKnockoutTreeFlow(
                             team = finalist1Team,
                             label = "Finalista 1",
                             isDecided = finalist1Team != null,
-                            onClick = { semi1?.let { onMatchClick(it.id) } }
+                            onClick = { semiSeries1.lastOrNull()?.let { onMatchClick(it.id) } ?: finalMatch?.let { onMatchClick(it.id) } }
                         )
                     }
                     Box(modifier = Modifier.weight(1f), contentAlignment = Alignment.Center) {
@@ -260,30 +271,29 @@ fun VerticalKnockoutTreeFlow(
                             team = finalist2Team,
                             label = "Finalista 2",
                             isDecided = finalist2Team != null,
-                            onClick = { semi2?.let { onMatchClick(it.id) } }
+                            onClick = { semiSeries2.lastOrNull()?.let { onMatchClick(it.id) } ?: finalMatch?.let { onMatchClick(it.id) } }
                         )
                     }
                 }
 
-                // T-Bracket Connector down to Trophy Circle
+                // T-Bracket Connector -> Grand Final Trophy
                 Canvas(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(42.dp)
+                        .height(38.dp)
                 ) {
                     val lineColor = Color(0xFFF59E0B)
-                    val stroke = Stroke(width = 3.5.dp.toPx(), cap = StrokeCap.Round)
-
+                    val stroke = Stroke(width = 3.dp.toPx(), cap = StrokeCap.Round)
                     val leftCenterX = size.width * 0.25f
                     val rightCenterX = size.width * 0.75f
                     val centerX = size.width * 0.5f
 
                     val pathT = Path().apply {
-                        // Horizontal bar connecting both finalist nodes
-                        moveTo(leftCenterX, size.height * 0.25f)
-                        lineTo(rightCenterX, size.height * 0.25f)
-                        // Vertical stem going down into Trophy Circle
-                        moveTo(centerX, size.height * 0.25f)
+                        moveTo(leftCenterX, 0f)
+                        lineTo(leftCenterX, size.height * 0.35f)
+                        lineTo(rightCenterX, size.height * 0.35f)
+                        lineTo(rightCenterX, 0f)
+                        moveTo(centerX, size.height * 0.35f)
                         lineTo(centerX, size.height)
                     }
                     drawPath(pathT, lineColor, style = stroke)
@@ -298,109 +308,153 @@ fun VerticalKnockoutTreeFlow(
             }
         }
     }
+
+    exportTreeBitmap?.let { bmp ->
+        ExportSaveOrShareDialog(
+            title = "Llaves de Eliminatorias",
+            fileName = "${tournamentName.replace(" ", "_")}_llaves.png",
+            bitmap = bmp,
+            onDismiss = { exportTreeBitmap = null }
+        )
+    }
+}
+
+private fun groupMatchesIntoSeries(matches: List<Match>): List<List<Match>> {
+    val grouped = linkedMapOf<Pair<Long, Long>, MutableList<Match>>()
+    matches.forEach { m ->
+        val key = minOf(m.homeTeamId, m.awayTeamId) to maxOf(m.homeTeamId, m.awayTeamId)
+        grouped.getOrPut(key) { mutableListOf() }.add(m)
+    }
+    return grouped.values.toList()
 }
 
 @Composable
-private fun FacingMatchHeader(
-    match: Match?,
+private fun FacingSeriesHeader(
+    series: List<Match>,
+    fallbackTitle: String,
     teamMap: Map<Long, Team>,
     onMatchClick: (Long) -> Unit
 ) {
-    val home = match?.let { teamMap[it.homeTeamId] }
-    val away = match?.let { teamMap[it.awayTeamId] }
-    val isFinished = match?.status == "FINISHED"
+    val firstLeg = series.firstOrNull()
+    val secondLeg = series.getOrNull(1)
+    val activeMatch = series.firstOrNull { it.status != "FINISHED" } ?: series.lastOrNull()
+
+    val teamA = firstLeg?.let { teamMap[it.homeTeamId] }
+    val teamB = firstLeg?.let { teamMap[it.awayTeamId] }
+
+    var scoreA = 0
+    var scoreB = 0
+    series.forEach { leg ->
+        if (leg.status == "FINISHED" || leg.status == "LIVE") {
+            if (leg.homeTeamId == firstLeg?.homeTeamId) {
+                scoreA += leg.homeScore
+                scoreB += leg.awayScore
+            } else {
+                scoreA += leg.awayScore
+                scoreB += leg.homeScore
+            }
+        }
+    }
+    val hasAnyScore = series.any { it.status == "FINISHED" || it.status == "LIVE" }
 
     Card(
         modifier = Modifier
             .fillMaxWidth()
-            .clickable(enabled = match != null) { match?.let { onMatchClick(it.id) } },
-        shape = RoundedCornerShape(12.dp),
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface.copy(alpha = 0.8f))
+            .clickable(enabled = activeMatch != null) { activeMatch?.let { onMatchClick(it.id) } },
+        shape = RoundedCornerShape(14.dp),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface.copy(alpha = 0.88f)),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
     ) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(8.dp),
-            horizontalAlignment = Alignment.CenterHorizontally
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(4.dp)
         ) {
+            Text(
+                text = if (secondLeg != null) "${firstLeg?.roundName?.substringBefore("(")?.trim() ?: fallbackTitle} (Ida/Vuelta)"
+                else firstLeg?.roundName ?: fallbackTitle,
+                fontSize = 10.sp,
+                fontWeight = FontWeight.Bold,
+                color = MaterialTheme.colorScheme.primary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceEvenly,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                // Home Shield
-                Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                    if (home != null) {
-                        TeamCrestView(team = home, size = 32.dp)
+                Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.weight(1f)) {
+                    if (teamA != null) {
+                        TeamCrestView(team = teamA, size = 30.dp)
                         Spacer(modifier = Modifier.height(2.dp))
                         Text(
-                            text = home.name.take(9),
+                            text = teamA.shortName.ifBlank { teamA.name.take(6) },
                             fontSize = 10.sp,
                             fontWeight = FontWeight.Bold,
                             maxLines = 1
                         )
                     } else {
-                        Box(
-                            modifier = Modifier
-                                .size(32.dp)
-                                .clip(CircleShape)
-                                .background(MaterialTheme.colorScheme.surfaceVariant),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Text("?", fontSize = 14.sp, fontWeight = FontWeight.Black)
-                        }
-                        Text("TBD", fontSize = 10.sp, color = MaterialTheme.colorScheme.outline)
+                        TBDShield()
                     }
                 }
 
-                // VS or Score
                 Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                    if (match != null && (match.status == "FINISHED" || match.status == "LIVE")) {
+                    if (hasAnyScore) {
                         Text(
-                            text = "${match.homeScore} - ${match.awayScore}",
+                            text = "$scoreA - $scoreB",
                             fontWeight = FontWeight.Black,
                             fontSize = 13.sp,
                             color = Color(0xFFF59E0B)
                         )
-                        if (match.homePenalties != null && match.awayPenalties != null) {
+                        if (secondLeg != null) {
+                            Text("Global", fontSize = 8.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        } else if (firstLeg?.homePenalties != null && firstLeg.awayPenalties != null) {
                             Text(
-                                text = "(${match.homePenalties}-${match.awayPenalties}p)",
-                                fontSize = 9.sp,
+                                text = "(${firstLeg.homePenalties}-${firstLeg.awayPenalties}p)",
+                                fontSize = 8.sp,
                                 color = MaterialTheme.colorScheme.secondary
                             )
                         }
                     } else {
-                        Text("vs", fontWeight = FontWeight.Black, fontSize = 11.sp, color = Color(0xFFF59E0B))
+                        Text("VS", fontWeight = FontWeight.Black, fontSize = 11.sp, color = Color(0xFFF59E0B))
                     }
                 }
 
-                // Away Shield
-                Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                    if (away != null) {
-                        TeamCrestView(team = away, size = 32.dp)
+                Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.weight(1f)) {
+                    if (teamB != null) {
+                        TeamCrestView(team = teamB, size = 30.dp)
                         Spacer(modifier = Modifier.height(2.dp))
                         Text(
-                            text = away.name.take(9),
+                            text = teamB.shortName.ifBlank { teamB.name.take(6) },
                             fontSize = 10.sp,
                             fontWeight = FontWeight.Bold,
                             maxLines = 1
                         )
                     } else {
-                        Box(
-                            modifier = Modifier
-                                .size(32.dp)
-                                .clip(CircleShape)
-                                .background(MaterialTheme.colorScheme.surfaceVariant),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Text("?", fontSize = 14.sp, fontWeight = FontWeight.Black)
-                        }
-                        Text("TBD", fontSize = 10.sp, color = MaterialTheme.colorScheme.outline)
+                        TBDShield()
                     }
                 }
             }
         }
     }
+}
+
+@Composable
+private fun TBDShield() {
+    Box(
+        modifier = Modifier
+            .size(30.dp)
+            .clip(CircleShape)
+            .background(MaterialTheme.colorScheme.surfaceVariant),
+        contentAlignment = Alignment.Center
+    ) {
+        Text("?", fontSize = 13.sp, fontWeight = FontWeight.Black)
+    }
+    Text("TBD", fontSize = 9.sp, color = MaterialTheme.colorScheme.outline)
 }
 
 @Composable
@@ -416,22 +470,22 @@ private fun WinnerCircleNode(
     ) {
         Box(
             modifier = Modifier
-                .size(56.dp)
+                .size(54.dp)
                 .clip(CircleShape)
                 .background(if (isDecided) Color(0xFF0F172A) else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f))
                 .border(
-                    width = 2.5.dp,
-                    color = if (isDecided) Color(0xFFF59E0B) else Color(0xFFF59E0B).copy(alpha = 0.4f),
+                    width = 2.2.dp,
+                    color = if (isDecided) Color(0xFFF59E0B) else Color(0xFFF59E0B).copy(alpha = 0.45f),
                     shape = CircleShape
                 ),
             contentAlignment = Alignment.Center
         ) {
             if (team != null) {
-                TeamCrestView(team = team, size = 38.dp)
+                TeamCrestView(team = team, size = 36.dp)
             } else {
                 Text(
                     text = "?",
-                    fontSize = 24.sp,
+                    fontSize = 22.sp,
                     fontWeight = FontWeight.Black,
                     color = Color(0xFFF59E0B)
                 )
@@ -444,7 +498,8 @@ private fun WinnerCircleNode(
             fontWeight = if (isDecided) FontWeight.Bold else FontWeight.Medium,
             color = if (isDecided) Color(0xFFF59E0B) else MaterialTheme.colorScheme.onSurfaceVariant,
             textAlign = TextAlign.Center,
-            maxLines = 1
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
         )
     }
 }
@@ -459,14 +514,11 @@ private fun GrandFinalTrophyNode(
 
     Card(
         modifier = Modifier
-            .fillMaxWidth(0.85f)
+            .fillMaxWidth(0.88f)
             .clickable(enabled = match != null) { onClick() },
         shape = RoundedCornerShape(18.dp),
         colors = CardDefaults.cardColors(containerColor = Color(0xFF0F172A)),
-        border = CardDefaults.outlinedCardBorder().copy(
-            brush = androidx.compose.ui.graphics.SolidColor(Color(0xFFF59E0B)),
-            width = 2.5.dp
-        )
+        border = BorderStroke(2.dp, Color(0xFFF59E0B))
     ) {
         Column(
             modifier = Modifier
@@ -474,32 +526,23 @@ private fun GrandFinalTrophyNode(
                 .padding(14.dp),
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
-            // Trophy Node with circle
             Box(
                 modifier = Modifier
-                    .size(68.dp)
+                    .size(64.dp)
                     .clip(CircleShape)
                     .background(Color(0xFF1E293B))
-                    .border(3.dp, Color(0xFFF59E0B), CircleShape),
+                    .border(2.5.dp, Color(0xFFF59E0B), CircleShape),
                 contentAlignment = Alignment.Center
             ) {
                 if (champion != null) {
-                    TeamCrestView(team = champion, size = 48.dp)
+                    TeamCrestView(team = champion, size = 46.dp)
                 } else {
-                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                        Icon(
-                            imageVector = Icons.Default.EmojiEvents,
-                            contentDescription = null,
-                            tint = Color(0xFFF59E0B),
-                            modifier = Modifier.size(34.dp)
-                        )
-                        Text(
-                            text = "?",
-                            fontSize = 13.sp,
-                            fontWeight = FontWeight.Black,
-                            color = Color(0xFFF59E0B)
-                        )
-                    }
+                    Icon(
+                        imageVector = Icons.Default.EmojiEvents,
+                        contentDescription = null,
+                        tint = Color(0xFFF59E0B),
+                        modifier = Modifier.size(34.dp)
+                    )
                 }
             }
 
@@ -507,9 +550,9 @@ private fun GrandFinalTrophyNode(
 
             if (champion != null) {
                 Text(
-                    text = "¡CAMPEÓN DEL TORNEO!",
+                    text = "CAMPEÓN OFICIAL",
                     fontWeight = FontWeight.Black,
-                    fontSize = 12.sp,
+                    fontSize = 11.sp,
                     color = Color(0xFFF59E0B)
                 )
                 Text(
@@ -521,8 +564,8 @@ private fun GrandFinalTrophyNode(
                 )
                 if (match != null && isFinished) {
                     Text(
-                        text = "Marcador Final: ${match.homeScore} - ${match.awayScore}" +
-                                if (match.homePenalties != null) " (${match.homePenalties}-${match.awayPenalties} pen.)" else "",
+                        text = "Marcador: ${match.homeScore} - ${match.awayScore}" +
+                            if (match.homePenalties != null) " (${match.homePenalties}-${match.awayPenalties} p.)" else "",
                         fontSize = 11.sp,
                         color = Color(0xFF94A3B8)
                     )
@@ -535,7 +578,7 @@ private fun GrandFinalTrophyNode(
                     color = Color(0xFFF59E0B)
                 )
                 Text(
-                    text = if (match != null) "Partido por disputar" else "Por definir finalistas",
+                    text = if (match != null) "Toca para registrar resultado" else "Por definir finalistas",
                     fontSize = 11.sp,
                     color = Color(0xFF94A3B8)
                 )
@@ -545,21 +588,17 @@ private fun GrandFinalTrophyNode(
 }
 
 @Composable
-private fun PhaseHeaderBadge(title: String, isGold: Boolean = false) {
-    Box(
-        modifier = Modifier
-            .background(
-                if (isGold) Color(0xFFF59E0B) else MaterialTheme.colorScheme.surfaceVariant,
-                RoundedCornerShape(8.dp)
-            )
-            .padding(horizontal = 14.dp, vertical = 4.dp),
-        contentAlignment = Alignment.Center
+private fun PhaseHeaderBadge(title: String) {
+    Surface(
+        shape = RoundedCornerShape(8.dp),
+        color = MaterialTheme.colorScheme.surfaceVariant
     ) {
         Text(
             text = title,
-            color = if (isGold) Color(0xFF0F172A) else MaterialTheme.colorScheme.onSurfaceVariant,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
             fontWeight = FontWeight.Black,
-            fontSize = 11.sp
+            fontSize = 10.sp,
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp)
         )
     }
 }
@@ -570,8 +609,8 @@ private fun PhaseConnectorArrow() {
         Box(
             modifier = Modifier
                 .width(2.dp)
-                .height(14.dp)
-                .background(Color(0xFFF59E0B).copy(alpha = 0.5f))
+                .height(12.dp)
+                .background(Color(0xFFF59E0B).copy(alpha = 0.6f))
         )
         Icon(
             Icons.Default.ArrowDownward,
@@ -583,19 +622,38 @@ private fun PhaseConnectorArrow() {
 }
 
 @Composable
-private fun KnockoutMatchCard(
-    match: Match,
+private fun KnockoutSeriesCard(
+    series: List<Match>,
     teamMap: Map<Long, Team>,
     onMatchClick: (Long) -> Unit
 ) {
-    val home = teamMap[match.homeTeamId]
-    val away = teamMap[match.awayTeamId]
-    val isFinished = match.status == "FINISHED"
+    val firstLeg = series.firstOrNull() ?: return
+    val secondLeg = series.getOrNull(1)
+    val activeMatch = series.firstOrNull { it.status != "FINISHED" } ?: series.last()
+
+    val teamA = teamMap[firstLeg.homeTeamId]
+    val teamB = teamMap[firstLeg.awayTeamId]
+    val allFinished = series.all { it.status == "FINISHED" }
+
+    var aggA = 0
+    var aggB = 0
+    series.forEach { leg ->
+        if (leg.status == "FINISHED" || leg.status == "LIVE") {
+            if (leg.homeTeamId == firstLeg.homeTeamId) {
+                aggA += leg.homeScore
+                aggB += leg.awayScore
+            } else {
+                aggA += leg.awayScore
+                aggB += leg.homeScore
+            }
+        }
+    }
+    val hasScore = series.any { it.status == "FINISHED" || it.status == "LIVE" }
 
     Card(
         modifier = Modifier
             .fillMaxWidth()
-            .clickable { onMatchClick(match.id) },
+            .clickable { onMatchClick(activeMatch.id) },
         shape = RoundedCornerShape(12.dp),
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f))
     ) {
@@ -606,75 +664,64 @@ private fun KnockoutMatchCard(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Text(
-                    text = match.roundName,
+                    text = if (secondLeg != null) "${firstLeg.roundName.substringBefore("(").trim()} • Serie Ida/Vuelta" else firstLeg.roundName,
                     fontSize = 10.sp,
                     fontWeight = FontWeight.Bold,
                     color = MaterialTheme.colorScheme.primary
                 )
                 Text(
-                    text = if (isFinished) "FINALIZADO" else "PROGRAMADO",
+                    text = if (allFinished) "FINALIZADA" else "EN JUEGO",
                     fontSize = 9.sp,
                     fontWeight = FontWeight.Black,
-                    color = if (isFinished) Color(0xFF10B981) else Color(0xFFF59E0B)
+                    color = if (allFinished) Color(0xFF10B981) else Color(0xFFF59E0B)
                 )
             }
 
             Spacer(modifier = Modifier.height(6.dp))
 
-            // Home team
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween
             ) {
                 Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
-                    if (home != null) {
-                        TeamCrestView(team = home, size = 24.dp)
+                    if (teamA != null) {
+                        TeamCrestView(team = teamA, size = 24.dp)
                         Spacer(modifier = Modifier.width(8.dp))
-                        Text(home.name, fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
+                        Text(teamA.name, fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
                     } else {
                         Text("Por definir", color = MaterialTheme.colorScheme.outline, fontSize = 13.sp)
                     }
                 }
                 Text(
-                    text = if (isFinished || match.status == "LIVE") "${match.homeScore}" else "-",
+                    text = if (hasScore) "$aggA" else "-",
                     fontWeight = FontWeight.Black,
                     fontSize = 16.sp,
-                    color = if (isFinished && match.homeScore > match.awayScore) Color(0xFFF59E0B) else MaterialTheme.colorScheme.onSurface
+                    color = if (allFinished && aggA > aggB) Color(0xFFF59E0B) else MaterialTheme.colorScheme.onSurface
                 )
             }
 
             Spacer(modifier = Modifier.height(4.dp))
 
-            // Away team
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween
             ) {
                 Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
-                    if (away != null) {
-                        TeamCrestView(team = away, size = 24.dp)
+                    if (teamB != null) {
+                        TeamCrestView(team = teamB, size = 24.dp)
                         Spacer(modifier = Modifier.width(8.dp))
-                        Text(away.name, fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
+                        Text(teamB.name, fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
                     } else {
                         Text("Por definir", color = MaterialTheme.colorScheme.outline, fontSize = 13.sp)
                     }
                 }
                 Text(
-                    text = if (isFinished || match.status == "LIVE") "${match.awayScore}" else "-",
+                    text = if (hasScore) "$aggB" else "-",
                     fontWeight = FontWeight.Black,
                     fontSize = 16.sp,
-                    color = if (isFinished && match.awayScore > match.homeScore) Color(0xFFF59E0B) else MaterialTheme.colorScheme.onSurface
-                )
-            }
-
-            if (match.homePenalties != null && match.awayPenalties != null) {
-                Text(
-                    text = "Penales: (${match.homePenalties} - ${match.awayPenalties})",
-                    fontSize = 10.sp,
-                    color = MaterialTheme.colorScheme.secondary,
-                    modifier = Modifier.align(Alignment.End)
+                    color = if (allFinished && aggB > aggA) Color(0xFFF59E0B) else MaterialTheme.colorScheme.onSurface
                 )
             }
         }

@@ -38,8 +38,13 @@ class TeamViewModel(private val repository: TheBiGRepository) : ViewModel() {
         goalkeeperColorHex: String = "#10B981",
         shieldPrimaryColorHex: String = primaryColorHex
     ): Long {
+        val existingTeams = repository.getAllTeamsOnce()
+        val trimmedName = name.trim()
+        if (existingTeams.any { it.name.trim().equals(trimmedName, ignoreCase = true) }) {
+            throw IllegalArgumentException("Ya existe un club registrado con el nombre '$trimmedName'")
+        }
         val team = Team(
-            name = name.trim(),
+            name = trimmedName,
             shortName = shortName.trim().uppercase(),
             shieldVectorIndex = shieldVectorIndex,
             primaryColorHex = primaryColorHex,
@@ -53,9 +58,22 @@ class TeamViewModel(private val repository: TheBiGRepository) : ViewModel() {
         return repository.saveTeam(team)
     }
 
+    suspend fun updateTeamSafe(team: Team): Result<Unit> {
+        val existingTeams = repository.getAllTeamsOnce()
+        val trimmedName = team.name.trim()
+        if (trimmedName.isBlank()) {
+            return Result.failure(IllegalArgumentException("El nombre del club no puede estar vacío"))
+        }
+        if (existingTeams.any { it.id != team.id && it.name.trim().equals(trimmedName, ignoreCase = true) }) {
+            return Result.failure(IllegalArgumentException("Ya existe otro club llamado '$trimmedName'"))
+        }
+        repository.updateTeam(team.copy(name = trimmedName, shortName = team.shortName.trim().uppercase()))
+        return Result.success(Unit)
+    }
+
     fun updateTeam(team: Team) {
         viewModelScope.launch {
-            repository.updateTeam(team)
+            updateTeamSafe(team)
         }
     }
 

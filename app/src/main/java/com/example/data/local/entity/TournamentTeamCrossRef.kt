@@ -27,5 +27,6 @@ data class TournamentTeamCrossRef(
     val tournamentId: Long,
     val teamId: Long,
     val feePaid: Boolean = false,
+    val isWithdrawn: Boolean = false,
     val enrolledAt: Long = System.currentTimeMillis()
 )

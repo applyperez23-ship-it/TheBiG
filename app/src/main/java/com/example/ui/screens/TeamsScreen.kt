@@ -81,6 +81,7 @@ fun TeamsScreen(
     val teams by viewModel.teams.collectAsStateWithLifecycle()
     var showCreateDialog by remember { mutableStateOf(false) }
     var teamToDelete by remember { mutableStateOf<Team?>(null) }
+    var errorMessage by remember { mutableStateOf<String?>(null) }
     val scope = rememberCoroutineScope()
 
     Scaffold(
@@ -160,34 +161,51 @@ fun TeamsScreen(
 
     if (showCreateDialog) {
         com.example.ui.components.CreateTeamWizardDialog(
+            existingTeamNames = teams.map { it.name },
             onDismiss = { showCreateDialog = false },
             onConfirm = { name, shortName, shieldIdx, pColor, sColor, bColor, customUri, pattern, gkColor, roster, shieldColor ->
                 scope.launch {
-                    val id = viewModel.createTeam(
-                        name = name,
-                        shortName = shortName,
-                        shieldVectorIndex = shieldIdx,
-                        primaryColorHex = pColor,
-                        secondaryColorHex = sColor,
-                        borderColorHex = bColor,
-                        customShieldUri = customUri,
-                        jerseyPattern = pattern,
-                        goalkeeperColorHex = gkColor,
-                        shieldPrimaryColorHex = shieldColor
-                    )
-                    // Add initial roster
-                    for (dp in roster) {
-                        viewModel.addPlayer(
-                            teamId = id,
-                            name = dp.name,
-                            dorsal = dp.number,
-                            isGoalkeeper = dp.isGoalkeeper,
-                            feePaid = false,
-                            isCaptain = dp.isCaptain
+                    try {
+                        val id = viewModel.createTeam(
+                            name = name,
+                            shortName = shortName,
+                            shieldVectorIndex = shieldIdx,
+                            primaryColorHex = pColor,
+                            secondaryColorHex = sColor,
+                            borderColorHex = bColor,
+                            customShieldUri = customUri,
+                            jerseyPattern = pattern,
+                            goalkeeperColorHex = gkColor,
+                            shieldPrimaryColorHex = shieldColor
                         )
+                        for (dp in roster) {
+                            viewModel.addPlayer(
+                                teamId = id,
+                                name = dp.name,
+                                dorsal = dp.number,
+                                isGoalkeeper = dp.isGoalkeeper,
+                                feePaid = false,
+                                isCaptain = dp.isCaptain
+                            )
+                        }
+                        showCreateDialog = false
+                        onTeamClick(id)
+                    } catch (e: Exception) {
+                        errorMessage = e.message ?: "No se pudo crear el club"
                     }
-                    showCreateDialog = false
-                    onTeamClick(id)
+                }
+            }
+        )
+    }
+
+    if (errorMessage != null) {
+        AlertDialog(
+            onDismissRequest = { errorMessage = null },
+            title = { Text("Nombre Duplicado o Inválido", fontWeight = FontWeight.Bold) },
+            text = { Text(errorMessage ?: "") },
+            confirmButton = {
+                Button(onClick = { errorMessage = null }) {
+                    Text("Entendido")
                 }
             }
         )
@@ -313,7 +331,7 @@ private fun CreateTeamDialog(
     var shieldMode by remember { mutableStateOf("PRESET") }
 
     val photoPickerLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.GetContent()
+        contract = ActivityResultContracts.PickVisualMedia()
     ) { uri: Uri? ->
         if (uri != null) {
             try {
@@ -447,7 +465,9 @@ private fun CreateTeamDialog(
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     OutlinedButton(
-                        onClick = { photoPickerLauncher.launch("image/*") },
+                        onClick = {
+                            photoPickerLauncher.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+                        },
                         modifier = Modifier.weight(1f),
                         shape = RoundedCornerShape(8.dp)
                     ) {
