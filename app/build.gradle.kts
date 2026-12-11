@@ -71,5 +71,6 @@ dependencies {
     implementation(libs.lottie.compose)
 
     debugImplementation(libs.androidx.ui.tooling)
+    testImplementation(libs.junit)
 
 }

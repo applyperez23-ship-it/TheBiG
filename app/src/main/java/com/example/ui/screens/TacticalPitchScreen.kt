@@ -795,7 +795,7 @@ fun TacticalPitchScreen(
                                                 var bestDist = cardWPx * 1.15f
                                                 for (targetIdx in starters.indices) {
                                                     if (targetIdx == index) continue
-                                                    val tPos = tacticalPositions.getOrElse(targetIdx) { continue }
+                                                    val tPos = tacticalPositions.getOrNull(targetIdx) ?: continue
                                                     val tCenter = Offset(pitchWidthPx * tPos.xRatio, pitchHeightPx * tPos.yRatio)
                                                     val d = hypot(draggedCenter.x - tCenter.x, draggedCenter.y - tCenter.y)
                                                     if (d < bestDist) {

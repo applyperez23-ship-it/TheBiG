@@ -165,8 +165,12 @@ fun VerticalKnockoutTreeFlow(
                 val semiSeries1 = semiSeries.getOrNull(0).orEmpty()
                 val semiSeries2 = semiSeries.getOrNull(1).orEmpty()
 
-                val semi1WinnerId = if (semiSeries1.isNotEmpty()) TournamentScheduler.calculateSeriesWinnerId(semiSeries1) else null
-                val semi2WinnerId = if (semiSeries2.isNotEmpty()) TournamentScheduler.calculateSeriesWinnerId(semiSeries2) else null
+                val semi1WinnerId = if (semiSeries1.isNotEmpty() && semiSeries1.all { it.status == "FINISHED" }) {
+                    TournamentScheduler.calculateSeriesWinnerId(semiSeries1[0].homeTeamId, semiSeries1[0].awayTeamId, semiSeries1)
+                } else null
+                val semi2WinnerId = if (semiSeries2.isNotEmpty() && semiSeries2.all { it.status == "FINISHED" }) {
+                    TournamentScheduler.calculateSeriesWinnerId(semiSeries2[0].homeTeamId, semiSeries2[0].awayTeamId, semiSeries2)
+                } else null
 
                 val finalMatch = grandFinal.firstOrNull()
                 val finalist1Team = semi1WinnerId?.let { teamMap[it] } ?: finalMatch?.let { teamMap[it.homeTeamId] }

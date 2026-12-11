@@ -419,12 +419,13 @@ class TheBiGRepository(private val db: TheBiGDatabase) {
                         MatchEvent(
                             id = obj.optLong("id", 0),
                             matchId = obj.getLong("matchId"),
-                            tournamentId = obj.getLong("tournamentId"),
                             teamId = obj.getLong("teamId"),
                             playerId = if (obj.has("playerId") && !obj.isNull("playerId")) obj.getLong("playerId") else null,
                             assistPlayerId = if (obj.has("assistPlayerId") && !obj.isNull("assistPlayerId")) obj.getLong("assistPlayerId") else null,
                             eventType = obj.getString("eventType"),
-                            minute = obj.optInt("minute", 0)
+                            minute = obj.optInt("minute", 0),
+                            extraInfo = obj.optString("extraInfo", ""),
+                            timestamp = obj.optLong("timestamp", System.currentTimeMillis())
                         )
                     )
                 }
@@ -539,11 +540,12 @@ class TheBiGRepository(private val db: TheBiGDatabase) {
     private fun matchEventToJson(e: MatchEvent) = JSONObject().apply {
         put("id", e.id)
         put("matchId", e.matchId)
-        put("tournamentId", e.tournamentId)
         put("teamId", e.teamId)
         if (e.playerId != null) put("playerId", e.playerId)
         if (e.assistPlayerId != null) put("assistPlayerId", e.assistPlayerId)
         put("eventType", e.eventType)
         put("minute", e.minute)
+        if (e.extraInfo.isNotEmpty()) put("extraInfo", e.extraInfo)
+        put("timestamp", e.timestamp)
     }
 }
