@@ -126,14 +126,22 @@ fun MatchesScreen(
                     Button(
                         onClick = { showQuickFriendlyDialog = true },
                         colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF10B981)),
-                        shape = RoundedCornerShape(10.dp),
+                        shape = RoundedCornerShape(12.dp),
+                        contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 12.dp, vertical = 8.dp),
                         modifier = Modifier
-                            .padding(end = 8.dp)
+                            .padding(end = 10.dp)
+                            .height(40.dp)
                             .testTag("quick_friendly_button")
                     ) {
                         Icon(Icons.Default.SportsSoccer, contentDescription = null, modifier = Modifier.size(16.dp))
                         Spacer(modifier = Modifier.width(6.dp))
-                        Text("Amistoso Rápido", fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                        Text(
+                            "Amistoso",
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1,
+                            softWrap = false
+                        )
                     }
                 },
                 colors = TopAppBarDefaults.topAppBarColors(
@@ -146,6 +154,7 @@ fun MatchesScreen(
                 onClick = { showCreateDialog = true },
                 containerColor = MaterialTheme.colorScheme.primary,
                 contentColor = MaterialTheme.colorScheme.onPrimary,
+                shape = RoundedCornerShape(18.dp),
                 modifier = Modifier.testTag("create_match_fab")
             ) {
                 Icon(Icons.Default.Add, contentDescription = "Crear Partido")
@@ -157,7 +166,6 @@ fun MatchesScreen(
                 .fillMaxSize()
                 .padding(padding)
         ) {
-            // Status Filter Chips
             LazyRow(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -168,7 +176,7 @@ fun MatchesScreen(
                     FilterChip(
                         selected = selectedFilterStatus == "ALL",
                         onClick = { selectedFilterStatus = "ALL" },
-                        label = { Text("Todos") },
+                        label = { Text("Todos", maxLines = 1, softWrap = false) },
                         modifier = Modifier.testTag("filter_all_status")
                     )
                 }
@@ -176,7 +184,7 @@ fun MatchesScreen(
                     FilterChip(
                         selected = selectedFilterStatus == "LIVE",
                         onClick = { selectedFilterStatus = "LIVE" },
-                        label = { Text("En Vivo") },
+                        label = { Text("En Vivo", maxLines = 1, softWrap = false) },
                         leadingIcon = {
                             Box(
                                 modifier = Modifier
@@ -191,7 +199,7 @@ fun MatchesScreen(
                     FilterChip(
                         selected = selectedFilterStatus == "SCHEDULED",
                         onClick = { selectedFilterStatus = "SCHEDULED" },
-                        label = { Text("Programados") },
+                        label = { Text("Programados", maxLines = 1, softWrap = false) },
                         modifier = Modifier.testTag("filter_scheduled_status")
                     )
                 }
@@ -199,13 +207,12 @@ fun MatchesScreen(
                     FilterChip(
                         selected = selectedFilterStatus == "FINISHED",
                         onClick = { selectedFilterStatus = "FINISHED" },
-                        label = { Text("Finalizados") },
+                        label = { Text("Finalizados", maxLines = 1, softWrap = false) },
                         modifier = Modifier.testTag("filter_finished_status")
                     )
                 }
             }
 
-            // Tournament Filter Chips (if multiple tournaments exist)
             if (tournaments.isNotEmpty()) {
                 LazyRow(
                     modifier = Modifier
@@ -217,7 +224,7 @@ fun MatchesScreen(
                         FilterChip(
                             selected = selectedTournamentFilter == 0L,
                             onClick = { selectedTournamentFilter = 0L },
-                            label = { Text("Todos los Torneos") },
+                            label = { Text("Todos los Torneos", maxLines = 1, softWrap = false) },
                             modifier = Modifier.testTag("filter_all_tournaments")
                         )
                     }
@@ -225,7 +232,7 @@ fun MatchesScreen(
                         FilterChip(
                             selected = selectedTournamentFilter == tourney.id,
                             onClick = { selectedTournamentFilter = tourney.id },
-                            label = { Text(tourney.name) },
+                            label = { Text(tourney.name, maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis) },
                             modifier = Modifier.testTag("filter_tournament_${tourney.id}")
                         )
                     }
@@ -269,7 +276,7 @@ fun MatchesScreen(
                         )
                         Spacer(modifier = Modifier.height(6.dp))
                         Text(
-                            text = "Programa un nuevo partido con el boton (+) o genera el fixture desde un torneo.",
+                            text = "Programa un nuevo partido con el botón (+) o genera el fixture desde un torneo.",
                             style = MaterialTheme.typography.bodyMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             textAlign = TextAlign.Center,
@@ -280,12 +287,12 @@ fun MatchesScreen(
             } else {
                 LazyColumn(
                     modifier = Modifier.fillMaxSize(),
-                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
                     contentPadding = androidx.compose.foundation.layout.PaddingValues(
                         start = 16.dp,
                         end = 16.dp,
                         top = 8.dp,
-                        bottom = 80.dp
+                        bottom = 96.dp
                     )
                 ) {
                     items(filteredMatches, key = { it.id }) { match ->
@@ -307,13 +314,12 @@ fun MatchesScreen(
         }
     }
 
-    // Defensive Deletion Dialog
     matchToDelete?.let { m ->
         val hName = allTeams.firstOrNull { it.id == m.homeTeamId }?.name ?: "Local"
         val aName = allTeams.firstOrNull { it.id == m.awayTeamId }?.name ?: "Visitante"
         DeleteConfirmationDialog(
             title = "Eliminar Partido",
-            message = "Estas seguro de eliminar el partido $hName vs $aName? Esta accion es irreversible y borrara sus goles y estadisticas asociadas.",
+            message = "¿Estás seguro de eliminar el partido $hName vs $aName? Esta acción es irreversible y borrará sus goles y estadísticas asociadas.",
             onConfirm = {
                 viewModel.deleteMatch(m.id)
                 matchToDelete = null
@@ -324,7 +330,6 @@ fun MatchesScreen(
         )
     }
 
-    // Create Match Dialog
     if (showCreateDialog) {
         CreateMatchDialog(
             tournaments = tournaments,
@@ -339,7 +344,6 @@ fun MatchesScreen(
         )
     }
 
-    // Quick Friendly Match Dialog
     if (showQuickFriendlyDialog) {
         QuickFriendlyMatchDialog(
             allTeams = allTeams,
@@ -384,28 +388,38 @@ fun MatchCardItem(
     onClick: () -> Unit,
     onDelete: () -> Unit
 ) {
+    val borderColor = when (match.status) {
+        "LIVE" -> Color(0xFF10B981).copy(alpha = 0.5f)
+        else -> MaterialTheme.colorScheme.outline.copy(alpha = 0.22f)
+    }
+
     Card(
         modifier = Modifier
             .fillMaxWidth()
             .clickable(onClick = onClick)
             .testTag("match_card_${match.id}"),
         colors = CardDefaults.cardColors(
-            containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f)
+            containerColor = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.72f)
         ),
-        shape = RoundedCornerShape(16.dp)
+        border = androidx.compose.foundation.BorderStroke(1.dp, borderColor),
+        shape = RoundedCornerShape(18.dp)
     ) {
-        Column(modifier = Modifier.padding(14.dp)) {
-            // Header: Tournament + Round + Status Badge
+        Column(modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp)) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Text(
-                    text = "$tournamentName - ${match.roundName}",
+                    text = "$tournamentName • ${match.roundName}",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    fontWeight = FontWeight.SemiBold
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                    overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+                    modifier = Modifier
+                        .weight(1f)
+                        .padding(end = 8.dp)
                 )
 
                 Row(verticalAlignment = Alignment.CenterVertically) {
@@ -417,13 +431,15 @@ fun MatchCardItem(
                                         Color(0xFF10B981).copy(alpha = 0.2f),
                                         RoundedCornerShape(8.dp)
                                     )
-                                    .padding(horizontal = 8.dp, vertical = 3.dp)
+                                    .padding(horizontal = 8.dp, vertical = 4.dp)
                             ) {
                                 Text(
                                     text = "EN VIVO",
                                     color = Color(0xFF10B981),
-                                    fontSize = 11.sp,
-                                    fontWeight = FontWeight.Bold
+                                    fontSize = 10.sp,
+                                    fontWeight = FontWeight.Black,
+                                    maxLines = 1,
+                                    softWrap = false
                                 )
                             }
                         }
@@ -434,13 +450,15 @@ fun MatchCardItem(
                                         MaterialTheme.colorScheme.surfaceVariant,
                                         RoundedCornerShape(8.dp)
                                     )
-                                    .padding(horizontal = 8.dp, vertical = 3.dp)
+                                    .padding(horizontal = 8.dp, vertical = 4.dp)
                             ) {
                                 Text(
                                     text = "FINALIZADO",
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    fontSize = 11.sp,
-                                    fontWeight = FontWeight.SemiBold
+                                    fontSize = 10.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    maxLines = 1,
+                                    softWrap = false
                                 )
                             }
                         }
@@ -451,13 +469,15 @@ fun MatchCardItem(
                                         MaterialTheme.colorScheme.primary.copy(alpha = 0.15f),
                                         RoundedCornerShape(8.dp)
                                     )
-                                    .padding(horizontal = 8.dp, vertical = 3.dp)
+                                    .padding(horizontal = 8.dp, vertical = 4.dp)
                             ) {
                                 Text(
                                     text = "PROGRAMADO",
                                     color = MaterialTheme.colorScheme.primary,
-                                    fontSize = 11.sp,
-                                    fontWeight = FontWeight.SemiBold
+                                    fontSize = 10.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    maxLines = 1,
+                                    softWrap = false
                                 )
                             }
                         }
@@ -465,27 +485,25 @@ fun MatchCardItem(
 
                     IconButton(
                         onClick = onDelete,
-                        modifier = Modifier.size(32.dp)
+                        modifier = Modifier.size(48.dp)
                     ) {
                         Icon(
                             imageVector = Icons.Default.Delete,
                             contentDescription = "Eliminar Partido",
-                            tint = MaterialTheme.colorScheme.error,
-                            modifier = Modifier.size(16.dp)
+                            tint = MaterialTheme.colorScheme.error.copy(alpha = 0.85f),
+                            modifier = Modifier.size(18.dp)
                         )
                     }
                 }
             }
 
-            Spacer(modifier = Modifier.height(10.dp))
+            Spacer(modifier = Modifier.height(6.dp))
 
-            // Score and Teams Row
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween
             ) {
-                // Home Team
                 Row(
                     modifier = Modifier.weight(1f),
                     verticalAlignment = Alignment.CenterVertically
@@ -495,18 +513,19 @@ fun MatchCardItem(
                     Text(
                         text = homeTeam?.name ?: "Local",
                         fontWeight = FontWeight.Bold,
-                        fontSize = 14.sp,
-                        maxLines = 1
+                        fontSize = 13.sp,
+                        maxLines = 1,
+                        overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f)
                     )
                 }
 
-                // Score / VS
                 Box(
                     modifier = Modifier
                         .padding(horizontal = 8.dp)
                         .background(
                             MaterialTheme.colorScheme.surface,
-                            RoundedCornerShape(8.dp)
+                            RoundedCornerShape(10.dp)
                         )
                         .padding(horizontal = 12.dp, vertical = 6.dp),
                     contentAlignment = Alignment.Center
@@ -514,31 +533,36 @@ fun MatchCardItem(
                     if (match.status == "SCHEDULED") {
                         Text(
                             text = "VS",
-                            fontWeight = FontWeight.Bold,
+                            fontWeight = FontWeight.Black,
                             color = MaterialTheme.colorScheme.primary,
-                            fontSize = 13.sp
+                            fontSize = 13.sp,
+                            maxLines = 1,
+                            softWrap = false
                         )
                     } else {
                         Column(horizontalAlignment = Alignment.CenterHorizontally) {
                             Text(
                                 text = "${match.homeScore} - ${match.awayScore}",
-                                fontWeight = FontWeight.ExtraBold,
+                                fontWeight = FontWeight.Black,
                                 fontSize = 16.sp,
-                                color = MaterialTheme.colorScheme.onSurface
+                                color = MaterialTheme.colorScheme.onSurface,
+                                maxLines = 1,
+                                softWrap = false
                             )
                             if (match.homePenalties != null && match.awayPenalties != null) {
                                 Text(
-                                    text = "P: ${match.homePenalties} - ${match.awayPenalties}",
+                                    text = "P: ${match.homePenalties}-${match.awayPenalties}",
                                     fontSize = 10.sp,
                                     color = MaterialTheme.colorScheme.primary,
-                                    fontWeight = FontWeight.Bold
+                                    fontWeight = FontWeight.Bold,
+                                    maxLines = 1,
+                                    softWrap = false
                                 )
                             }
                         }
                     }
                 }
 
-                // Away Team
                 Row(
                     modifier = Modifier.weight(1f),
                     verticalAlignment = Alignment.CenterVertically,
@@ -547,40 +571,41 @@ fun MatchCardItem(
                     Text(
                         text = awayTeam?.name ?: "Visitante",
                         fontWeight = FontWeight.Bold,
-                        fontSize = 14.sp,
+                        fontSize = 13.sp,
                         maxLines = 1,
-                        textAlign = TextAlign.End
+                        overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+                        textAlign = TextAlign.End,
+                        modifier = Modifier.weight(1f)
                     )
                     Spacer(modifier = Modifier.width(8.dp))
                     TeamCrestView(team = awayTeam, size = 36.dp)
                 }
             }
 
-            Spacer(modifier = Modifier.height(8.dp))
+            Spacer(modifier = Modifier.height(10.dp))
 
-            // Footer info: Period or Action
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 val timeInfo = when (match.status) {
-                    "LIVE" -> "En Juego: Minuto ${match.elapsedSeconds / 60}'"
+                    "LIVE" -> "En juego: Minuto ${match.elapsedSeconds / 60}'"
                     "FINISHED" -> "Finalizado (${match.elapsedSeconds / 60}' jugados)"
                     else -> "Pendiente por iniciar"
                 }
                 Text(
                     text = timeInfo,
                     fontSize = 12.sp,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f)
                 )
 
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    modifier = Modifier.clickable { onClick() }
-                ) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
                     Text(
-                        text = "Acta del Partido",
+                        text = "Abrir Acta",
                         fontSize = 12.sp,
                         fontWeight = FontWeight.Bold,
                         color = MaterialTheme.colorScheme.primary

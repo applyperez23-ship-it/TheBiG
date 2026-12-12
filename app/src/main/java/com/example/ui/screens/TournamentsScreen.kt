@@ -1,48 +1,42 @@
 package com.example.ui.screens
 
-import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.expandVertically
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
-import androidx.compose.animation.shrinkVertically
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.EmojiEvents
-import androidx.compose.material.icons.filled.ExpandLess
-import androidx.compose.material.icons.filled.ExpandMore
+import androidx.compose.material.icons.filled.Groups
 import androidx.compose.material.icons.filled.SportsScore
-import androidx.compose.material.icons.filled.Tune
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
-import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FloatingActionButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -52,19 +46,26 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import com.example.data.local.entity.AwardTimingModes
+import com.example.TheBiGApp
 import com.example.data.local.entity.Tournament
 import com.example.data.local.entity.TournamentModes
+import com.example.domain.rules.TournamentScheduler
+import com.example.ui.components.CreateTournamentWizardDialog
 import com.example.ui.components.DeleteConfirmationDialog
 import com.example.ui.components.TheBiGLogo
+import com.example.ui.viewmodel.TournamentStatusKind
+import com.example.ui.viewmodel.TournamentSummary
 import com.example.ui.viewmodel.TournamentViewModel
+import com.example.util.TeamCrestView
 import kotlinx.coroutines.launch
 
 @Composable
@@ -73,77 +74,129 @@ fun TournamentsScreen(
     onTournamentClick: (Long) -> Unit
 ) {
     val tournaments by viewModel.tournaments.collectAsStateWithLifecycle()
+    val summaries by viewModel.tournamentSummaries.collectAsStateWithLifecycle()
+    val allTeams by viewModel.allTeams.collectAsStateWithLifecycle()
+
     var showCreateDialog by remember { mutableStateOf(false) }
     var tournamentToDelete by remember { mutableStateOf<Tournament?>(null) }
     val scope = rememberCoroutineScope()
 
     Scaffold(
+        contentWindowInsets = WindowInsets(0, 0, 0, 0),
         floatingActionButton = {
             FloatingActionButton(
                 onClick = { showCreateDialog = true },
                 containerColor = MaterialTheme.colorScheme.primary,
                 contentColor = MaterialTheme.colorScheme.onPrimary,
+                shape = RoundedCornerShape(18.dp),
                 modifier = Modifier.testTag("create_tournament_fab")
             ) {
                 Icon(Icons.Default.Add, contentDescription = "Crear Torneo")
             }
         }
     ) { padding ->
-        Box(
+        Column(
             modifier = Modifier
                 .fillMaxSize()
+                .statusBarsPadding()
                 .padding(padding)
         ) {
+            // Clean Editorial Top Header
+            Surface(
+                color = MaterialTheme.colorScheme.surface,
+                tonalElevation = 1.dp,
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 12.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    TheBiGLogo(size = 34.dp, showText = true)
+
+                    Surface(
+                        shape = RoundedCornerShape(20.dp),
+                        color = MaterialTheme.colorScheme.primary.copy(alpha = 0.14f)
+                    ) {
+                        Text(
+                            text = "${tournaments.size} ${if (tournaments.size == 1) "Torneo" else "Torneos"}",
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.primary,
+                            maxLines = 1,
+                            softWrap = false,
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
+                        )
+                    }
+                }
+            }
+
             if (tournaments.isEmpty()) {
-                Column(
+                Box(
                     modifier = Modifier
                         .fillMaxSize()
-                        .padding(32.dp),
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.Center
+                        .padding(24.dp),
+                    contentAlignment = Alignment.Center
                 ) {
-                    TheBiGLogo(size = 64.dp, showText = false)
-                    Spacer(modifier = Modifier.height(16.dp))
-                    Text(
-                        text = "No hay torneos registrados",
-                        style = MaterialTheme.typography.titleLarge,
-                        fontWeight = FontWeight.Bold,
-                        color = MaterialTheme.colorScheme.onSurface
-                    )
-                    Spacer(modifier = Modifier.height(8.dp))
-                    Text(
-                        text = "Instalación limpia sin datos de prueba. Toca el botón '+' para registrar tu primer torneo, configurar premios y reglas.",
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        textAlign = TextAlign.Center
-                    )
+                    Card(
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(24.dp),
+                        colors = CardDefaults.cardColors(
+                            containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f)
+                        ),
+                        border = BorderStroke(
+                            1.dp,
+                            MaterialTheme.colorScheme.outline.copy(alpha = 0.25f)
+                        )
+                    ) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 24.dp, vertical = 32.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.Center
+                        ) {
+                            TheBiGLogo(size = 64.dp, showText = false)
+                            Spacer(modifier = Modifier.height(16.dp))
+                            Text(
+                                text = "Aún no tienes torneos",
+                                style = MaterialTheme.typography.titleLarge,
+                                fontWeight = FontWeight.Black,
+                                color = MaterialTheme.colorScheme.onSurface,
+                                textAlign = TextAlign.Center
+                            )
+                            Spacer(modifier = Modifier.height(8.dp))
+                            Text(
+                                text = "Crea tu primera liga, copa eliminatoria o torneo mixto con tabla automática, premios y actas en vivo.",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                textAlign = TextAlign.Center
+                            )
+                            Spacer(modifier = Modifier.height(20.dp))
+                            Button(
+                                onClick = { showCreateDialog = true },
+                                shape = RoundedCornerShape(14.dp),
+                                modifier = Modifier.height(48.dp)
+                            ) {
+                                Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Spacer(modifier = Modifier.width(8.dp))
+                                Text("Crear Primer Torneo", fontWeight = FontWeight.Bold)
+                            }
+                        }
+                    }
                 }
             } else {
                 LazyColumn(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .padding(16.dp),
-                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                    modifier = Modifier.fillMaxSize(),
+                    contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 14.dp, bottom = 96.dp),
+                    verticalArrangement = Arrangement.spacedBy(14.dp)
                 ) {
-                    item {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            TheBiGLogo(size = 32.dp, showText = true)
-                            Text(
-                                text = "${tournaments.size} Torneo(s)",
-                                style = MaterialTheme.typography.labelMedium,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        }
-                        Spacer(modifier = Modifier.height(8.dp))
-                    }
-
                     items(tournaments, key = { it.id }) { tournament ->
                         TournamentCard(
                             tournament = tournament,
+                            summary = summaries[tournament.id],
                             onClick = { onTournamentClick(tournament.id) },
                             onDelete = { tournamentToDelete = tournament }
                         )
@@ -153,10 +206,8 @@ fun TournamentsScreen(
         }
     }
 
-    val allTeams by viewModel.allTeams.collectAsStateWithLifecycle()
-
     if (showCreateDialog) {
-        com.example.ui.components.CreateTournamentWizardDialog(
+        CreateTournamentWizardDialog(
             availableTeams = allTeams,
             existingTournamentNames = tournaments.map { it.name },
             onDismiss = { showCreateDialog = false },
@@ -184,14 +235,12 @@ fun TournamentsScreen(
                         isHomeAwayEnabled = homeAndAway,
                         regularRounds = regularRounds
                     )
-                    // Enroll all selected teams
                     for (tId in selectedTeamIds) {
                         viewModel.enrollTeam(id, tId, feePaid = false)
                     }
-                    // Generate schedule using exact mathematical TournamentScheduler
                     if (selectedTeamIds.size >= 3) {
                         val enrolled = allTeams.filter { selectedTeamIds.contains(it.id) }
-                        val generatedMatches = com.example.domain.rules.TournamentScheduler.generateSchedule(
+                        val generatedMatches = TournamentScheduler.generateSchedule(
                             tournamentId = id,
                             tournamentType = type,
                             teams = enrolled,
@@ -200,7 +249,7 @@ fun TournamentsScreen(
                             matchDurationMinutes = durationMin
                         )
                         for (m in generatedMatches) {
-                            com.example.TheBiGApp.instance.repository.saveMatch(m)
+                            TheBiGApp.instance.repository.saveMatch(m)
                         }
                     }
                     showCreateDialog = false
@@ -225,68 +274,252 @@ fun TournamentsScreen(
 @Composable
 private fun TournamentCard(
     tournament: Tournament,
+    summary: TournamentSummary?,
     onClick: () -> Unit,
     onDelete: () -> Unit
 ) {
+    val statusKind = summary?.statusKind ?: TournamentStatusKind.PLANNING
+    val statusLabel = summary?.statusLabel ?: "Por Iniciar"
+
+    val (badgeBg, badgeText) = when (statusKind) {
+        TournamentStatusKind.FINISHED -> Color(0xFFF59E0B).copy(alpha = 0.18f) to Color(0xFFF59E0B)
+        TournamentStatusKind.LIVE_NOW -> Color(0xFF10B981).copy(alpha = 0.20f) to Color(0xFF10B981)
+        TournamentStatusKind.IN_PROGRESS -> Color(0xFF38BDF8).copy(alpha = 0.18f) to Color(0xFF38BDF8)
+        TournamentStatusKind.PLANNING -> MaterialTheme.colorScheme.surfaceVariant to MaterialTheme.colorScheme.onSurfaceVariant
+    }
+
+    val cardBorderColor = when (statusKind) {
+        TournamentStatusKind.FINISHED -> Color(0xFFF59E0B).copy(alpha = 0.45f)
+        TournamentStatusKind.LIVE_NOW -> Color(0xFF10B981).copy(alpha = 0.50f)
+        else -> MaterialTheme.colorScheme.outline.copy(alpha = 0.25f)
+    }
+
     Card(
         modifier = Modifier
             .fillMaxWidth()
             .clickable(onClick = onClick)
             .testTag("tournament_card_${tournament.id}"),
-        shape = RoundedCornerShape(16.dp),
+        shape = RoundedCornerShape(20.dp),
         colors = CardDefaults.cardColors(
-            containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f)
-        )
+            containerColor = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.72f)
+        ),
+        border = BorderStroke(1.dp, cardBorderColor)
     ) {
-        Row(
+        Column(
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(16.dp),
-            verticalAlignment = Alignment.CenterVertically
+            verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            Icon(
-                Icons.Default.SportsScore,
-                contentDescription = null,
-                tint = MaterialTheme.colorScheme.primary,
-                modifier = Modifier.size(36.dp)
-            )
-            Spacer(modifier = Modifier.width(16.dp))
-            Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    text = tournament.name,
-                    style = MaterialTheme.typography.titleMedium,
-                    fontWeight = FontWeight.Bold
-                )
-                Text(
-                    text = "Edición ${tournament.edition} • Modo: ${formatModeName(tournament.tournamentType)}",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    if (tournament.entryFee > 0) {
+            // Top Row: Icon + Title/Meta + Status Pill + Delete
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(44.dp)
+                        .background(
+                            color = if (summary?.isChampion == true) Color(0xFFF59E0B).copy(alpha = 0.16f)
+                            else MaterialTheme.colorScheme.primary.copy(alpha = 0.14f),
+                            shape = RoundedCornerShape(14.dp)
+                        ),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = if (summary?.isChampion == true) Icons.Default.EmojiEvents else Icons.Default.SportsScore,
+                        contentDescription = null,
+                        tint = if (summary?.isChampion == true) Color(0xFFF59E0B) else MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(24.dp)
+                    )
+                }
+
+                Spacer(modifier = Modifier.width(12.dp))
+
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = tournament.name,
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Black,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Spacer(modifier = Modifier.height(2.dp))
+                    Text(
+                        text = "Edición ${tournament.edition} • ${formatModeName(tournament.tournamentType)} • F${tournament.playersPerTeam}",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+
+                Spacer(modifier = Modifier.width(8.dp))
+
+                Surface(
+                    shape = RoundedCornerShape(10.dp),
+                    color = badgeBg
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        if (statusKind == TournamentStatusKind.LIVE_NOW) {
+                            Box(
+                                modifier = Modifier
+                                    .size(7.dp)
+                                    .background(badgeText, CircleShape)
+                            )
+                            Spacer(modifier = Modifier.width(5.dp))
+                        }
                         Text(
-                            text = "$${tournament.entryFee.toInt()}/equipo",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.primary,
-                            fontWeight = FontWeight.SemiBold
-                        )
-                        Text(
-                            text = "($${tournament.feePerPlayer.toInt()}/jugador)",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.secondary
+                            text = statusLabel,
+                            color = badgeText,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1,
+                            softWrap = false
                         )
                     }
                 }
+
+                IconButton(
+                    onClick = onDelete,
+                    modifier = Modifier
+                        .size(48.dp)
+                        .testTag("delete_tournament_button_${tournament.id}")
+                ) {
+                    Icon(
+                        Icons.Default.Delete,
+                        contentDescription = "Eliminar torneo",
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
             }
-            IconButton(
-                onClick = onDelete,
-                modifier = Modifier.testTag("delete_tournament_button_${tournament.id}")
+
+            // Middle Leader / Champion Highlight Strip
+            Surface(
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(14.dp),
+                color = if (summary?.isChampion == true) {
+                    Color(0xFFF59E0B).copy(alpha = 0.12f)
+                } else {
+                    MaterialTheme.colorScheme.surface.copy(alpha = 0.65f)
+                }
             ) {
-                Icon(
-                    Icons.Default.Delete,
-                    contentDescription = "Eliminar torneo",
-                    tint = MaterialTheme.colorScheme.outline
-                )
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        if (summary?.highlightTeam != null) {
+                            TeamCrestView(team = summary.highlightTeam, size = 30.dp)
+                            Spacer(modifier = Modifier.width(10.dp))
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = summary.highlightLabel,
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = if (summary.isChampion) Color(0xFFF59E0B) else MaterialTheme.colorScheme.secondary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                Text(
+                                    text = summary.highlightTeam.name,
+                                    fontSize = 14.sp,
+                                    fontWeight = FontWeight.ExtraBold,
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                        } else {
+                            Icon(
+                                imageVector = Icons.Default.Groups,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.size(22.dp)
+                            )
+                            Spacer(modifier = Modifier.width(10.dp))
+                            Text(
+                                text = summary?.highlightLabel ?: "Inscribe clubes para comenzar",
+                                fontSize = 12.sp,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
+
+                    if (summary != null && summary.enrolledCount > 0) {
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Surface(
+                            shape = RoundedCornerShape(8.dp),
+                            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.7f)
+                        ) {
+                            Text(
+                                text = "${summary.enrolledCount} eq.",
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                softWrap = false,
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                            )
+                        }
+                    }
+                }
+            }
+
+            // Bottom Match Progress & Financial Row
+            val played = summary?.playedMatches ?: 0
+            val total = summary?.totalMatches ?: 0
+            val progress = if (total > 0) (played.toFloat() / total.toFloat()).coerceIn(0f, 1f) else 0f
+
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                if (total > 0) {
+                    LinearProgressIndicator(
+                        progress = { progress },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(6.dp)
+                            .clip(RoundedCornerShape(4.dp)),
+                        color = if (statusKind == TournamentStatusKind.FINISHED) Color(0xFFF59E0B) else Color(0xFF10B981),
+                        trackColor = MaterialTheme.colorScheme.outline.copy(alpha = 0.25f)
+                    )
+                }
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = if (total > 0) "$played de $total partidos jugados" else "Calendario pendiente",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+
+                    if (tournament.entryFee > 0) {
+                        Text(
+                            text = "$${tournament.entryFee.toInt()}/eq • $${tournament.feePerPlayer.toInt()}/jug",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.primary,
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1,
+                            softWrap = false
+                        )
+                    }
+                }
             }
         }
     }
@@ -294,430 +527,10 @@ private fun TournamentCard(
 
 private fun formatModeName(mode: String): String {
     return when (mode) {
-        TournamentModes.LEAGUE -> "Liga Tradicional"
-        TournamentModes.CUP -> "Copa (Eliminatoria)"
+        TournamentModes.LEAGUE -> "Liga"
+        TournamentModes.CUP -> "Copa K.O."
         TournamentModes.GROUPS_CUP -> "Grupos + Copa"
         TournamentModes.MIXED -> "Modo Mixto"
         else -> mode
     }
-}
-
-@Composable
-private fun CreateTournamentDialog(
-    onDismiss: () -> Unit,
-    onConfirm: (
-        name: String,
-        edition: String,
-        fee: Double,
-        playersPerTeam: Int,
-        matchDurationMinutes: Int,
-        tournamentType: String,
-        awardTiming: String,
-        championPrize: Double,
-        runnerUpPrize: Double,
-        scorerPrize: Double,
-        assisterPrize: Double,
-        bestGkPrize: Double,
-        mvpPrize: Double,
-        yellowCardFine: Double,
-        redCardFine: Double,
-        minGkMatches: Int
-    ) -> Unit
-) {
-    var name by remember { mutableStateOf("") }
-    var edition by remember { mutableStateOf("1") }
-    var tournamentType by remember { mutableStateOf(TournamentModes.LEAGUE) }
-    var awardTiming by remember { mutableStateOf(AwardTimingModes.END_OF_LEAGUE) }
-    var playersPerTeamStr by remember { mutableStateOf("7") }
-    var entryFeeTeamStr by remember { mutableStateOf("70") }
-    var feePerPlayerStr by remember { mutableStateOf("10") }
-    var matchDurationStr by remember { mutableStateOf("20") }
-
-    var isRulesExpanded by remember { mutableStateOf(false) }
-
-    var prizeChampion by remember { mutableStateOf("0") }
-    var prizeRunnerUp by remember { mutableStateOf("0") }
-    var prizeScorer by remember { mutableStateOf("0") }
-    var prizeAssister by remember { mutableStateOf("0") }
-    var prizeBestGk by remember { mutableStateOf("0") }
-    var prizeMvp by remember { mutableStateOf("0") }
-    var yellowCardFineStr by remember { mutableStateOf("5") }
-    var redCardFineStr by remember { mutableStateOf("10") }
-    var minGkMatches by remember { mutableStateOf("2") }
-
-    fun onTeamFeeChanged(newTeamFeeStr: String) {
-        entryFeeTeamStr = newTeamFeeStr
-        val teamVal = newTeamFeeStr.toDoubleOrNull()
-        val count = playersPerTeamStr.toIntOrNull() ?: 7
-        if (teamVal != null && count > 0) {
-            val perPlayer = teamVal / count
-            feePerPlayerStr = if (perPlayer % 1.0 == 0.0) perPlayer.toInt().toString() else "%.2f".format(perPlayer)
-        }
-    }
-
-    fun onPlayerFeeChanged(newPlayerFeeStr: String) {
-        feePerPlayerStr = newPlayerFeeStr
-        val playerVal = newPlayerFeeStr.toDoubleOrNull()
-        val count = playersPerTeamStr.toIntOrNull() ?: 7
-        if (playerVal != null && count > 0) {
-            val totalTeam = playerVal * count
-            entryFeeTeamStr = if (totalTeam % 1.0 == 0.0) totalTeam.toInt().toString() else "%.2f".format(totalTeam)
-        }
-    }
-
-    fun onPlayersCountChanged(newCountStr: String) {
-        playersPerTeamStr = newCountStr
-        val count = newCountStr.toIntOrNull()
-        val teamVal = entryFeeTeamStr.toDoubleOrNull()
-        if (count != null && count > 0 && teamVal != null) {
-            val perPlayer = teamVal / count
-            feePerPlayerStr = if (perPlayer % 1.0 == 0.0) perPlayer.toInt().toString() else "%.2f".format(perPlayer)
-        }
-    }
-
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        shape = RoundedCornerShape(18.dp),
-        title = {
-            Text(
-                text = "Crear Nuevo Torneo",
-                fontWeight = FontWeight.Bold,
-                style = MaterialTheme.typography.titleLarge
-            )
-        },
-        text = {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .verticalScroll(rememberScrollState()),
-                verticalArrangement = Arrangement.spacedBy(12.dp)
-            ) {
-                OutlinedTextField(
-                    value = name,
-                    onValueChange = { name = it },
-                    label = { Text("Nombre del Torneo") },
-                    singleLine = true,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .testTag("tournament_name_input")
-                )
-
-                Text(
-                    text = "Modo de Torneo:",
-                    style = MaterialTheme.typography.labelMedium,
-                    fontWeight = FontWeight.Bold,
-                    color = MaterialTheme.colorScheme.primary
-                )
-                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
-                    ) {
-                        FilterChip(
-                            selected = tournamentType == TournamentModes.LEAGUE,
-                            onClick = { tournamentType = TournamentModes.LEAGUE },
-                            label = { Text("Liga Tradicional", fontSize = 11.sp) },
-                            modifier = Modifier.weight(1f)
-                        )
-                        FilterChip(
-                            selected = tournamentType == TournamentModes.CUP,
-                            onClick = { tournamentType = TournamentModes.CUP },
-                            label = { Text("Copa (K.O.)", fontSize = 11.sp) },
-                            modifier = Modifier.weight(1f)
-                        )
-                    }
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
-                    ) {
-                        FilterChip(
-                            selected = tournamentType == TournamentModes.GROUPS_CUP,
-                            onClick = { tournamentType = TournamentModes.GROUPS_CUP },
-                            label = { Text("Grupos + Copa", fontSize = 11.sp) },
-                            modifier = Modifier.weight(1f)
-                        )
-                        FilterChip(
-                            selected = tournamentType == TournamentModes.MIXED,
-                            onClick = { tournamentType = TournamentModes.MIXED },
-                            label = { Text("Modo Mixto", fontSize = 11.sp) },
-                            modifier = Modifier.weight(1f)
-                        )
-                    }
-                }
-
-                Text(
-                    text = "Momento de Premiación Individual:",
-                    style = MaterialTheme.typography.labelMedium,
-                    fontWeight = FontWeight.Bold,
-                    color = MaterialTheme.colorScheme.primary
-                )
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                ) {
-                    FilterChip(
-                        selected = awardTiming == AwardTimingModes.END_OF_LEAGUE,
-                        onClick = { awardTiming = AwardTimingModes.END_OF_LEAGUE },
-                        label = { Text("Al terminar Liga", fontSize = 11.sp) },
-                        modifier = Modifier.weight(1f)
-                    )
-                    FilterChip(
-                        selected = awardTiming == AwardTimingModes.END_OF_CUP,
-                        onClick = { awardTiming = AwardTimingModes.END_OF_CUP },
-                        label = { Text("Al finalizar Copa", fontSize = 11.sp) },
-                        modifier = Modifier.weight(1f)
-                    )
-                }
-
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
-                    OutlinedTextField(
-                        value = edition,
-                        onValueChange = { edition = it },
-                        label = { Text("Edición") },
-                        singleLine = true,
-                        modifier = Modifier.weight(1f)
-                    )
-                    OutlinedTextField(
-                        value = playersPerTeamStr,
-                        onValueChange = { onPlayersCountChanged(it) },
-                        label = { Text("Jugadores/Equipo") },
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                        singleLine = true,
-                        modifier = Modifier.weight(1f)
-                    )
-                }
-
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
-                    OutlinedTextField(
-                        value = entryFeeTeamStr,
-                        onValueChange = { onTeamFeeChanged(it) },
-                        label = { Text("Cuota por Equipo ($)") },
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                        singleLine = true,
-                        modifier = Modifier.weight(1f)
-                    )
-                    OutlinedTextField(
-                        value = feePerPlayerStr,
-                        onValueChange = { onPlayerFeeChanged(it) },
-                        label = { Text("Cuota/Jugador ($)") },
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                        singleLine = true,
-                        modifier = Modifier.weight(1f)
-                    )
-                }
-
-                OutlinedTextField(
-                    value = matchDurationStr,
-                    onValueChange = { matchDurationStr = it },
-                    label = { Text("Duración por Partido (minutos)") },
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth()
-                )
-
-                Card(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clickable { isRulesExpanded = !isRulesExpanded },
-                    shape = RoundedCornerShape(12.dp),
-                    colors = CardDefaults.cardColors(
-                        containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f)
-                    )
-                ) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 14.dp, vertical = 10.dp),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Icon(
-                                imageVector = Icons.Default.Tune,
-                                contentDescription = null,
-                                tint = MaterialTheme.colorScheme.primary,
-                                modifier = Modifier.size(20.dp)
-                            )
-                            Spacer(modifier = Modifier.width(8.dp))
-                            Text(
-                                text = "Premios y Pozo de Sanciones",
-                                style = MaterialTheme.typography.titleSmall,
-                                fontWeight = FontWeight.Bold,
-                                color = MaterialTheme.colorScheme.primary
-                            )
-                        }
-                        Icon(
-                            imageVector = if (isRulesExpanded) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
-                            contentDescription = if (isRulesExpanded) "Ocultar" else "Mostrar",
-                            tint = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
-                }
-
-                AnimatedVisibility(
-                    visible = isRulesExpanded,
-                    enter = expandVertically() + fadeIn(),
-                    exit = shrinkVertically() + fadeOut()
-                ) {
-                    Column(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(10.dp)
-                        ) {
-                            OutlinedTextField(
-                                value = prizeChampion,
-                                onValueChange = { prizeChampion = it },
-                                label = { Text("Campeón ($)") },
-                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                                singleLine = true,
-                                modifier = Modifier.weight(1f)
-                            )
-                            OutlinedTextField(
-                                value = prizeRunnerUp,
-                                onValueChange = { prizeRunnerUp = it },
-                                label = { Text("Subcampeón ($)") },
-                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                                singleLine = true,
-                                modifier = Modifier.weight(1f)
-                            )
-                        }
-
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(10.dp)
-                        ) {
-                            OutlinedTextField(
-                                value = prizeScorer,
-                                onValueChange = { prizeScorer = it },
-                                label = { Text("Goleador ($)") },
-                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                                singleLine = true,
-                                modifier = Modifier.weight(1f)
-                            )
-                            OutlinedTextField(
-                                value = prizeAssister,
-                                onValueChange = { prizeAssister = it },
-                                label = { Text("Asistidor ($)") },
-                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                                singleLine = true,
-                                modifier = Modifier.weight(1f)
-                            )
-                        }
-
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(10.dp)
-                        ) {
-                            OutlinedTextField(
-                                value = prizeBestGk,
-                                onValueChange = { prizeBestGk = it },
-                                label = { Text("Mejor Portero ($)") },
-                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                                singleLine = true,
-                                modifier = Modifier.weight(1f)
-                            )
-                            OutlinedTextField(
-                                value = minGkMatches,
-                                onValueChange = { minGkMatches = it },
-                                label = { Text("Mín. PJ Portero") },
-                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                                singleLine = true,
-                                modifier = Modifier.weight(1f)
-                            )
-                        }
-
-                        Text(
-                            text = "Pozo de Sanciones (Financia Premio MVP):",
-                            style = MaterialTheme.typography.labelSmall,
-                            fontWeight = FontWeight.Bold,
-                            color = MaterialTheme.colorScheme.secondary
-                        )
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(10.dp)
-                        ) {
-                            OutlinedTextField(
-                                value = yellowCardFineStr,
-                                onValueChange = { yellowCardFineStr = it },
-                                label = { Text("Multa T. Amarilla ($)") },
-                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                                singleLine = true,
-                                modifier = Modifier.weight(1f)
-                            )
-                            OutlinedTextField(
-                                value = redCardFineStr,
-                                onValueChange = { redCardFineStr = it },
-                                label = { Text("Multa T. Roja ($)") },
-                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                                singleLine = true,
-                                modifier = Modifier.weight(1f)
-                            )
-                        }
-                        OutlinedTextField(
-                            value = prizeMvp,
-                            onValueChange = { prizeMvp = it },
-                            label = { Text("Base Extra Premio MVP ($)") },
-                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                            singleLine = true,
-                            modifier = Modifier.fillMaxWidth()
-                        )
-                    }
-                }
-            }
-        },
-        confirmButton = {
-            Button(
-                onClick = {
-                    if (name.isNotBlank()) {
-                        val finalFee = entryFeeTeamStr.toDoubleOrNull() ?: 0.0
-                        val finalCount = playersPerTeamStr.toIntOrNull() ?: 7
-                        val finalDuration = matchDurationStr.toIntOrNull() ?: 20
-                        val yellowF = yellowCardFineStr.toDoubleOrNull() ?: 5.0
-                        val redF = redCardFineStr.toDoubleOrNull() ?: 10.0
-                        val mvp = prizeMvp.toDoubleOrNull() ?: 0.0
-                        onConfirm(
-                            name,
-                            edition,
-                            finalFee,
-                            finalCount,
-                            finalDuration,
-                            tournamentType,
-                            awardTiming,
-                            prizeChampion.toDoubleOrNull() ?: 0.0,
-                            prizeRunnerUp.toDoubleOrNull() ?: 0.0,
-                            prizeScorer.toDoubleOrNull() ?: 0.0,
-                            prizeAssister.toDoubleOrNull() ?: 0.0,
-                            prizeBestGk.toDoubleOrNull() ?: 0.0,
-                            mvp,
-                            yellowF,
-                            redF,
-                            minGkMatches.toIntOrNull() ?: 2
-                        )
-                    }
-                },
-                enabled = name.isNotBlank(),
-                shape = RoundedCornerShape(10.dp),
-                modifier = Modifier.testTag("confirm_create_tournament_button")
-            ) {
-                Text("Crear")
-            }
-        },
-        dismissButton = {
-            OutlinedButton(
-                onClick = onDismiss,
-                shape = RoundedCornerShape(10.dp)
-            ) {
-                Text("Cancelar")
-            }
-        }
-    )
 }

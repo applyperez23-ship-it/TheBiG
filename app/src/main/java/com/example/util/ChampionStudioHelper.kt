@@ -133,7 +133,7 @@ object ChampionStudioHelper {
 
         if (baseBitmap == null) {
             try {
-                baseBitmap = BitmapFactory.decodeResource(context.resources, R.drawable.thebig_champion_bg_1792365669962)
+                baseBitmap = BitmapFactory.decodeResource(context.resources, R.drawable.img_champion_celebration_1797098187543)
             } catch (e: Exception) {
                 // Fallback blank canvas
                 baseBitmap = Bitmap.createBitmap(1920, 1080, Bitmap.Config.ARGB_8888).apply {

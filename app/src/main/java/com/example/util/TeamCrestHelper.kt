@@ -36,15 +36,15 @@ import java.io.FileOutputStream
 object TeamCrestHelper {
 
     val PRESET_NAMES = listOf(
-        "Escudo Real Ibérico",
-        "Blasón Premier Point",
-        "Escudo Chevron Galo",
-        "Calcio Aerodinámico",
+        "Escudo Clásico",
+        "Blasón Angular",
+        "Escudo Banda Diagonal",
+        "Óvalo Dinámico",
         "Ojival Gótico",
-        "Fortaleza Imperial",
-        "Diamante Dinastía",
-        "Insignia Nórdica",
-        "Laurel Centenario",
+        "Fortaleza Almenada",
+        "Diamante Hexagonal",
+        "Cruz Geométrica",
+        "Laurel Clásico",
         "Vanguardia Moderna"
     )
 

@@ -223,16 +223,19 @@ fun TournamentDetailScreen(
             TopAppBar(
                 title = {
                     Column {
-                        // Tournament title without "Edición X"
                         Text(
                             text = tournament.name,
                             style = MaterialTheme.typography.titleMedium,
-                            fontWeight = FontWeight.Bold
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1,
+                            overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis
                         )
                         Text(
                             text = "${enrolledTeams.size} Equipos • ${formatModeName(tournament.tournamentType)}",
                             style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis
                         )
                     }
                 },
@@ -695,7 +698,7 @@ private fun StandingsTabContent(
                         modifier = Modifier.weight(1f)
                     )
                     Row(
-                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        horizontalArrangement = Arrangement.spacedBy(2.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         TableHeaderCell("PJ")
@@ -717,23 +720,36 @@ private fun StandingsTabContent(
                 standings.forEach { s ->
                     Card(
                         modifier = Modifier.fillMaxWidth(),
-                        shape = RoundedCornerShape(10.dp),
+                        shape = RoundedCornerShape(12.dp),
                         colors = CardDefaults.cardColors(
-                            containerColor = if (s.isWithdrawn) MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.18f)
-                            else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.25f)
+                            containerColor = when {
+                                s.isWithdrawn -> MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.18f)
+                                s.position == 1 && !s.isWithdrawn -> Color(0xFFF59E0B).copy(alpha = 0.10f)
+                                else -> MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.30f)
+                            }
                         )
                     ) {
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(horizontal = 8.dp, vertical = 8.dp),
+                                .padding(horizontal = 8.dp, vertical = 9.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Row(
                                 verticalAlignment = Alignment.CenterVertically,
-                                modifier = Modifier.weight(1f)
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .padding(end = 6.dp)
                             ) {
-                                Text("${s.position}.", fontWeight = FontWeight.Bold, fontSize = 12.sp, modifier = Modifier.width(20.dp))
+                                Text(
+                                    text = "${s.position}.",
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 12.sp,
+                                    color = if (s.position == 1 && !s.isWithdrawn) Color(0xFFF59E0B) else MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.width(22.dp),
+                                    maxLines = 1,
+                                    softWrap = false
+                                )
                                 TeamCrestView(team = s.team, size = 24.dp)
                                 Spacer(modifier = Modifier.width(6.dp))
                                 Text(
@@ -741,6 +757,8 @@ private fun StandingsTabContent(
                                     fontWeight = FontWeight.SemiBold,
                                     fontSize = 12.sp,
                                     maxLines = 1,
+                                    overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f, fill = false),
                                     color = if (s.isWithdrawn) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.onSurface
                                 )
                                 if (s.isWithdrawn) {
@@ -761,7 +779,7 @@ private fun StandingsTabContent(
                             }
 
                             Row(
-                                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                horizontalArrangement = Arrangement.spacedBy(2.dp),
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
                                 TableDataCell("${s.pj}")
@@ -794,10 +812,12 @@ private fun TableHeaderCell(text: String, isHighlight: Boolean = false) {
     Text(
         text = text,
         fontWeight = FontWeight.Bold,
-        fontSize = 11.sp,
+        fontSize = 10.sp,
         textAlign = TextAlign.Center,
+        maxLines = 1,
+        softWrap = false,
         color = if (isHighlight) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
-        modifier = Modifier.width(24.dp)
+        modifier = Modifier.width(25.dp)
     )
 }
 
@@ -808,8 +828,10 @@ private fun TableDataCell(text: String, isHighlight: Boolean = false) {
         fontSize = 11.sp,
         fontWeight = if (isHighlight) FontWeight.Black else FontWeight.Normal,
         textAlign = TextAlign.Center,
+        maxLines = 1,
+        softWrap = false,
         color = if (isHighlight) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
-        modifier = Modifier.width(24.dp)
+        modifier = Modifier.width(25.dp)
     )
 }
 
@@ -979,33 +1001,52 @@ private fun FixtureTabContent(
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.SpaceBetween
                             ) {
-                                Column(modifier = Modifier.weight(1f)) {
+                                Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
                                     Row(verticalAlignment = Alignment.CenterVertically) {
-                                        Text(match.roundName, fontSize = 11.sp, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.primary)
-                                        Spacer(modifier = Modifier.width(6.dp))
+                                        Text(
+                                            text = match.roundName,
+                                            fontSize = 11.sp,
+                                            fontWeight = FontWeight.Bold,
+                                            color = MaterialTheme.colorScheme.primary,
+                                            maxLines = 1,
+                                            overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+                                            modifier = Modifier.weight(1f, fill = false)
+                                        )
+                                        Spacer(modifier = Modifier.width(4.dp))
                                         IconButton(
                                             onClick = { onShowRoster(match) },
-                                            modifier = Modifier.size(32.dp)
+                                            modifier = Modifier.size(48.dp)
                                         ) {
                                             Icon(
                                                 Icons.Default.FormatListNumbered,
                                                 contentDescription = "Alineación",
-                                                modifier = Modifier.size(16.dp),
+                                                modifier = Modifier.size(18.dp),
                                                 tint = MaterialTheme.colorScheme.primary
                                             )
                                         }
                                     }
-                                    Spacer(modifier = Modifier.height(2.dp))
                                     Row(verticalAlignment = Alignment.CenterVertically) {
                                         TeamCrestView(team = homeTeam, size = 24.dp)
                                         Spacer(modifier = Modifier.width(6.dp))
-                                        Text(homeTeam?.name ?: "Local", fontWeight = FontWeight.Bold, fontSize = 13.sp)
+                                        Text(
+                                            text = homeTeam?.name ?: "Local",
+                                            fontWeight = FontWeight.Bold,
+                                            fontSize = 13.sp,
+                                            maxLines = 1,
+                                            overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis
+                                        )
                                     }
                                     Spacer(modifier = Modifier.height(4.dp))
                                     Row(verticalAlignment = Alignment.CenterVertically) {
                                         TeamCrestView(team = awayTeam, size = 24.dp)
                                         Spacer(modifier = Modifier.width(6.dp))
-                                        Text(awayTeam?.name ?: "Visitante", fontWeight = FontWeight.Bold, fontSize = 13.sp)
+                                        Text(
+                                            text = awayTeam?.name ?: "Visitante",
+                                            fontWeight = FontWeight.Bold,
+                                            fontSize = 13.sp,
+                                            maxLines = 1,
+                                            overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis
+                                        )
                                     }
                                 }
 
@@ -1114,8 +1155,14 @@ private fun StatisticsTabContent(
                             horizontalArrangement = Arrangement.SpaceBetween,
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Text("${index + 1}. ${s.player.name} (${s.team.shortName})", fontSize = 12.sp)
-                            Text("${s.goals} goles", fontWeight = FontWeight.Bold, fontSize = 12.sp, color = MaterialTheme.colorScheme.primary)
+                            Text(
+                                text = "${index + 1}. ${s.player.name} (${s.team.shortName})",
+                                fontSize = 12.sp,
+                                maxLines = 1,
+                                overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f).padding(end = 8.dp)
+                            )
+                            Text("${s.goals} goles", fontWeight = FontWeight.Bold, fontSize = 12.sp, color = MaterialTheme.colorScheme.primary, maxLines = 1, softWrap = false)
                         }
                     }
                 }
@@ -1144,8 +1191,14 @@ private fun StatisticsTabContent(
                             horizontalArrangement = Arrangement.SpaceBetween,
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Text("${index + 1}. ${a.player.name} (${a.team.shortName})", fontSize = 12.sp)
-                            Text("${a.assists} asistencias", fontWeight = FontWeight.Bold, fontSize = 12.sp, color = MaterialTheme.colorScheme.secondary)
+                            Text(
+                                text = "${index + 1}. ${a.player.name} (${a.team.shortName})",
+                                fontSize = 12.sp,
+                                maxLines = 1,
+                                overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f).padding(end = 8.dp)
+                            )
+                            Text("${a.assists} asistencias", fontWeight = FontWeight.Bold, fontSize = 12.sp, color = MaterialTheme.colorScheme.secondary, maxLines = 1, softWrap = false)
                         }
                     }
                 }
@@ -1174,8 +1227,14 @@ private fun StatisticsTabContent(
                             horizontalArrangement = Arrangement.SpaceBetween,
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Text("${index + 1}. ${gk.player.name} (${gk.team.shortName})", fontSize = 12.sp)
-                            Text("${gk.goalsConceded} goles (${gk.matchesPlayed} PJ)", fontWeight = FontWeight.Bold, fontSize = 12.sp, color = Color(0xFF10B981))
+                            Text(
+                                text = "${index + 1}. ${gk.player.name} (${gk.team.shortName})",
+                                fontSize = 12.sp,
+                                maxLines = 1,
+                                overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f).padding(end = 8.dp)
+                            )
+                            Text("${gk.goalsConceded} goles (${gk.matchesPlayed} PJ)", fontWeight = FontWeight.Bold, fontSize = 12.sp, color = Color(0xFF10B981), maxLines = 1, softWrap = false)
                         }
                     }
                 }
@@ -1887,7 +1946,7 @@ private fun ChampionCelebrationDialog(
                     shape = RoundedCornerShape(12.dp)
                 ) {
                     Image(
-                        painter = painterResource(id = R.drawable.thebig_champion_trophy_banner),
+                        painter = painterResource(id = R.drawable.img_champion_celebration_1797098187543),
                         contentDescription = "Trofeo de Campeón",
                         modifier = Modifier.fillMaxSize(),
                         contentScale = androidx.compose.ui.layout.ContentScale.Crop

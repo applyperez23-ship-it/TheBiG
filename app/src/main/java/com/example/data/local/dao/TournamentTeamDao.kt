@@ -32,4 +32,7 @@ interface TournamentTeamDao {
 
     @Query("SELECT * FROM tournament_teams")
     suspend fun getAllCrossRefsOnce(): List<TournamentTeamCrossRef>
+
+    @Query("SELECT * FROM tournament_teams")
+    fun getAllCrossRefs(): Flow<List<TournamentTeamCrossRef>>
 }

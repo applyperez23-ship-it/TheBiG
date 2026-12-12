@@ -1,11 +1,14 @@
 package com.example.ui.theme
 
 import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Shapes
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.unit.dp
 
 private val DarkColorScheme = darkColorScheme(
     primary = WinnerGold,
@@ -22,7 +25,8 @@ private val DarkColorScheme = darkColorScheme(
     surface = DarkSurface,
     onSurface = DarkOnSurface,
     surfaceVariant = DarkSurfaceVariant,
-    onSurfaceVariant = Color(0xFF94A3B8),
+    onSurfaceVariant = DarkOnSurfaceMuted,
+    surfaceContainerHigh = DarkSurfaceElevated,
     outline = DarkOutline,
     error = CardRed,
     onError = Color.White
@@ -33,7 +37,7 @@ private val LightColorScheme = lightColorScheme(
     onPrimary = Color.White,
     primaryContainer = WinnerGoldLight,
     onPrimaryContainer = Color(0xFF451A03),
-    secondary = PitchGreen,
+    secondary = StadiumEmerald,
     onSecondary = Color.White,
     secondaryContainer = Color(0xFFD1FAE5),
     onSecondaryContainer = Color(0xFF064E3B),
@@ -43,10 +47,19 @@ private val LightColorScheme = lightColorScheme(
     surface = LightSurface,
     onSurface = LightOnSurface,
     surfaceVariant = LightSurfaceVariant,
-    onSurfaceVariant = Color(0xFF475569),
+    onSurfaceVariant = LightOnSurfaceMuted,
+    surfaceContainerHigh = LightSurfaceVariant,
     outline = LightOutline,
     error = CardRed,
     onError = Color.White
+)
+
+val TheBiGShapes = Shapes(
+    extraSmall = RoundedCornerShape(8.dp),
+    small = RoundedCornerShape(12.dp),
+    medium = RoundedCornerShape(18.dp),
+    large = RoundedCornerShape(24.dp),
+    extraLarge = RoundedCornerShape(30.dp)
 )
 
 @Composable
@@ -61,7 +74,9 @@ fun TheBiGTheme(
         androidx.compose.runtime.SideEffect {
             val window = (view.context as? android.app.Activity)?.window
             if (window != null) {
-                androidx.core.view.WindowCompat.getInsetsController(window, view).isAppearanceLightStatusBars = !darkTheme
+                val controller = androidx.core.view.WindowCompat.getInsetsController(window, view)
+                controller.isAppearanceLightStatusBars = !darkTheme
+                controller.isAppearanceLightNavigationBars = !darkTheme
             }
         }
     }
@@ -69,6 +84,7 @@ fun TheBiGTheme(
     MaterialTheme(
         colorScheme = colorScheme,
         typography = Typography,
+        shapes = TheBiGShapes,
         content = content
     )
 }

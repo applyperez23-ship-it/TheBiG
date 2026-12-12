@@ -56,6 +56,8 @@ class TheBiGRepository(private val db: TheBiGDatabase) {
     }
 
     // --- Tournament Teams (CrossRef) ---
+    val allCrossRefs: Flow<List<TournamentTeamCrossRef>> = db.tournamentTeamDao().getAllCrossRefs()
+
     fun getCrossRefsForTournament(tournamentId: Long): Flow<List<TournamentTeamCrossRef>> =
         db.tournamentTeamDao().getCrossRefsForTournament(tournamentId)
 

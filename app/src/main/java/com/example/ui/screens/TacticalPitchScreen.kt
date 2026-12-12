@@ -21,6 +21,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -28,7 +29,6 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
-import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -38,7 +38,6 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.GenericShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
@@ -47,12 +46,10 @@ import androidx.compose.material.icons.filled.EmojiEvents
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Share
-import androidx.compose.material.icons.filled.SportsSoccer
 import androidx.compose.material.icons.filled.Star
 import androidx.compose.material.icons.filled.SwapHoriz
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -69,7 +66,6 @@ import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
@@ -78,12 +74,13 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.draw.scale
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
@@ -107,8 +104,11 @@ import com.example.util.TeamJerseyView
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlin.math.PI
+import kotlin.math.cos
 import kotlin.math.hypot
 import kotlin.math.roundToInt
+import kotlin.math.sin
 import kotlin.random.Random
 
 data class PitchPosition(
@@ -117,15 +117,12 @@ data class PitchPosition(
     val label: String
 )
 
-private val ShieldBadgeShape = GenericShape { size, _ ->
-    val w = size.width
-    val h = size.height
-    moveTo(0f, 0f)
-    lineTo(w, 0f)
-    lineTo(w, h * 0.72f)
-    quadraticTo(w * 0.72f, h * 0.90f, w * 0.50f, h)
-    quadraticTo(w * 0.28f, h * 0.90f, 0f, h * 0.72f)
-    close()
+private fun evalQuadBezier(p0: Offset, ctrl: Offset, p1: Offset, t: Float): Offset {
+    val u = 1f - t
+    return Offset(
+        x = u * u * p0.x + 2f * u * t * ctrl.x + t * t * p1.x,
+        y = u * u * p0.y + 2f * u * t * ctrl.y + t * t * p1.y
+    )
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -161,12 +158,14 @@ fun TacticalPitchScreen(
     var swapSourcePlayerId by remember { mutableStateOf<Long?>(null) }
     var playerForStatsPopup by remember { mutableStateOf<Player?>(null) }
 
-    // Continuous 2D Ball Engine state (pauses cleanly when Power Saving Mode is enabled)
+    // Continuous 2D Ball Engine state (60fps Bezier pass + spin + arrival ripple)
     var isBallSimulationActive by remember { mutableStateOf(!powerSavingMode) }
-    val ballX = remember { Animatable(0.5f) }
-    val ballY = remember { Animatable(0.86f) }
+    var passStartPos by remember { mutableStateOf(Offset(0.5f, 0.86f)) }
+    var passCtrlPos by remember { mutableStateOf(Offset(0.5f, 0.65f)) }
+    var passEndPos by remember { mutableStateOf(Offset(0.5f, 0.46f)) }
+    val passProgress = remember { Animatable(1f) }
     val ballRotation = remember { Animatable(0f) }
-    val trailPoints = remember { mutableStateListOf<Offset>() }
+    val arrivalRipple = remember { Animatable(1f) }
     var activeReceiverPlayerId by remember { mutableStateOf<Long?>(null) }
     var exportDialogData by remember { mutableStateOf<Triple<String, String, Bitmap?>?>(null) }
 
@@ -196,25 +195,26 @@ fun TacticalPitchScreen(
         calculateTacticalPositions(formationPlayerCount, formationSystem)
     }
 
-    // Continuous random ball passing loop between GK -> defenders -> midfield -> forwards -> back
+    // Continuous 60fps curved ball passing engine
     LaunchedEffect(isBallSimulationActive, starters.size, tacticalPositions) {
         if (!isBallSimulationActive || starters.isEmpty()) {
-            trailPoints.clear()
             activeReceiverPlayerId = null
             return@LaunchedEffect
         }
 
         var currentIndex = 0
-        val startPos = tacticalPositions.getOrElse(0) { PitchPosition(0.5f, 0.86f, "POR") }
-        ballX.snapTo(startPos.xRatio)
-        ballY.snapTo(startPos.yRatio)
+        val initPos = tacticalPositions.getOrElse(0) { PitchPosition(0.5f, 0.86f, "POR") }
+        val initOffset = Offset(initPos.xRatio, initPos.yRatio)
+        passStartPos = initOffset
+        passCtrlPos = initOffset
+        passEndPos = initOffset
+        passProgress.snapTo(1f)
         activeReceiverPlayerId = starters.getOrNull(0)?.id
 
         while (isActive && isBallSimulationActive && starters.isNotEmpty()) {
             val count = starters.size.coerceAtMost(tacticalPositions.size)
             if (count <= 1) break
 
-            // Pick a logical next pass (GK -> forward half, or random teammate != current)
             val nextIndex = if (currentIndex == 0) {
                 Random.nextInt(1, count)
             } else if (Random.nextFloat() < 0.25f) {
@@ -224,35 +224,42 @@ fun TacticalPitchScreen(
                 candidates[Random.nextInt(candidates.size)]
             }
 
-            val targetPos = tacticalPositions.getOrElse(nextIndex) { PitchPosition(0.5f, 0.5f, "JUG") }
-            val startX = ballX.value
-            val startY = ballY.value
-            val dist = hypot((targetPos.xRatio - startX).toDouble(), (targetPos.yRatio - startY).toDouble()).toFloat()
-            val durationMs = (420 + (dist * 900f)).roundToInt().coerceIn(480, 1250)
+            val fromPos = tacticalPositions.getOrElse(currentIndex) { PitchPosition(0.5f, 0.5f, "JUG") }
+            val toPos = tacticalPositions.getOrElse(nextIndex) { PitchPosition(0.5f, 0.5f, "JUG") }
+            val p0 = Offset(fromPos.xRatio, fromPos.yRatio)
+            val p1 = Offset(toPos.xRatio, toPos.yRatio)
+            val dx = p1.x - p0.x
+            val dy = p1.y - p0.y
+            val dist = hypot(dx.toDouble(), dy.toDouble()).toFloat().coerceAtLeast(0.05f)
+            // Perpendicular natural arc curve
+            val perpX = -dy / dist
+            val perpY = dx / dist
+            val curveSign = if (Random.nextBoolean()) 1f else -1f
+            val curveMag = (dist * 0.18f).coerceIn(0.02f, 0.10f) * curveSign
+            val ctrl = Offset(
+                x = ((p0.x + p1.x) * 0.5f + perpX * curveMag).coerceIn(0.06f, 0.94f),
+                y = ((p0.y + p1.y) * 0.5f + perpY * curveMag).coerceIn(0.06f, 0.94f)
+            )
 
-            trailPoints.clear()
-            val steps = 8
-            val rotTarget = ballRotation.value + 360f + dist * 900f
+            passStartPos = p0
+            passCtrlPos = ctrl
+            passEndPos = p1
+            passProgress.snapTo(0f)
+            activeReceiverPlayerId = null
+
+            val durationMs = (460 + (dist * 850f)).roundToInt().coerceIn(500, 1200)
+            val rotTarget = ballRotation.value + 360f + dist * 760f
             val rotJob = launch {
                 ballRotation.animateTo(rotTarget, tween(durationMs, easing = LinearEasing))
             }
-
-            val stepDelay = (durationMs / steps).toLong()
-            for (s in 1..steps) {
-                if (!isActive || !isBallSimulationActive) break
-                trailPoints.add(Offset(ballX.value, ballY.value))
-                if (trailPoints.size > 5) trailPoints.removeAt(0)
-                val t = s.toFloat() / steps.toFloat()
-                val eased = FastOutSlowInEasing.transform(t)
-                ballX.snapTo(startX + (targetPos.xRatio - startX) * eased)
-                ballY.snapTo(startY + (targetPos.yRatio - startY) * eased)
-                delay(stepDelay)
-            }
+            passProgress.animateTo(1f, tween(durationMs, easing = FastOutSlowInEasing))
             rotJob.join()
 
             activeReceiverPlayerId = starters.getOrNull(nextIndex)?.id
+            arrivalRipple.snapTo(0f)
+            arrivalRipple.animateTo(1f, tween(340, easing = FastOutSlowInEasing))
             currentIndex = nextIndex
-            delay(360)
+            delay(220)
         }
     }
 
@@ -316,12 +323,16 @@ fun TacticalPitchScreen(
                         Text(
                             text = "Pizarra Táctica",
                             fontWeight = FontWeight.Bold,
-                            fontSize = 18.sp
+                            fontSize = 18.sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
                         )
                         Text(
                             text = "${team.name} • F${starters.size.coerceAtLeast(1)}${if (formationPlayerCount == 11) " ($formationSystem)" else ""}",
                             style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
                         )
                     }
                 },
@@ -337,22 +348,9 @@ fun TacticalPitchScreen(
                     ) {
                         Icon(
                             imageVector = if (isBallSimulationActive) Icons.Default.Pause else Icons.Default.PlayArrow,
-                            contentDescription = if (isBallSimulationActive) "Pausar Balón" else "Activar Balón 2D",
+                            contentDescription = if (isBallSimulationActive) "Pausar simulación del balón" else "Activar simulación del balón",
                             tint = if (isBallSimulationActive) Color(0xFF10B981) else MaterialTheme.colorScheme.onSurface
                         )
-                    }
-                    IconButton(
-                        onClick = {
-                            val bmp = generateTacticalPitchBitmap(context, team, starters.toList(), formationPlayerCount, formationSystem)
-                            exportDialogData = Triple(
-                                "Pizarra Táctica • ${team.name}",
-                                "${team.shortName}_pizarra_F$formationPlayerCount.png",
-                                bmp
-                            )
-                        },
-                        modifier = Modifier.testTag("share_tactical_button")
-                    ) {
-                        Icon(Icons.Default.Share, contentDescription = "Compartir o Guardar Alineación")
                     }
                 },
                 colors = TopAppBarDefaults.topAppBarColors(containerColor = MaterialTheme.colorScheme.surface)
@@ -373,11 +371,10 @@ fun TacticalPitchScreen(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                // Left block: Jugador ★
                 Surface(
                     shape = RoundedCornerShape(12.dp),
                     color = Color(0xFFF59E0B).copy(alpha = 0.14f),
-                    border = BorderStroke(1.5.dp, Color(0xFFF59E0B)),
+                    border = BorderStroke(1.2.dp, Color(0xFFF59E0B)),
                     modifier = Modifier
                         .weight(0.28f)
                         .clickable { starPlayer?.let { playerForStatsPopup = it } }
@@ -395,7 +392,8 @@ fun TacticalPitchScreen(
                                 text = "Jugador",
                                 fontWeight = FontWeight.Black,
                                 fontSize = 10.sp,
-                                color = Color(0xFFF59E0B)
+                                color = Color(0xFFF59E0B),
+                                maxLines = 1
                             )
                             Spacer(modifier = Modifier.width(2.dp))
                             Icon(
@@ -420,12 +418,12 @@ fun TacticalPitchScreen(
                             text = if (starPlayer != null) "#${starPlayer.dorsal} • $starPct%" else "Sin ficha",
                             fontSize = 9.sp,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            maxLines = 1
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
                         )
                     }
                 }
 
-                // Center block: Team Name & Captain
                 Column(
                     modifier = Modifier.weight(0.44f),
                     horizontalAlignment = Alignment.CenterHorizontally
@@ -444,7 +442,7 @@ fun TacticalPitchScreen(
                             overflow = TextOverflow.Ellipsis
                         )
                     }
-                    Spacer(modifier = Modifier.height(3.dp))
+                    Spacer(modifier = Modifier.height(4.dp))
                     Surface(
                         shape = RoundedCornerShape(8.dp),
                         color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.65f)
@@ -461,7 +459,6 @@ fun TacticalPitchScreen(
                     }
                 }
 
-                // Right block: Logros
                 Surface(
                     shape = RoundedCornerShape(12.dp),
                     color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
@@ -484,7 +481,8 @@ fun TacticalPitchScreen(
                                 text = "Logros",
                                 fontWeight = FontWeight.Black,
                                 fontSize = 10.sp,
-                                color = Color(0xFFF59E0B)
+                                color = Color(0xFFF59E0B),
+                                maxLines = 1
                             )
                         }
                         Spacer(modifier = Modifier.height(2.dp))
@@ -492,31 +490,35 @@ fun TacticalPitchScreen(
                             text = if (teamTitlesCount > 0) "$teamTitlesCount Títulos" else "Plantilla",
                             fontSize = 10.sp,
                             fontWeight = FontWeight.Bold,
-                            maxLines = 1
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
                         )
                         Text(
                             text = "${players.size} Jugadores",
                             fontSize = 9.sp,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            maxLines = 1
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
                         )
                     }
                 }
             }
 
-            // Formation & Mode Selector (Context-aware: F5..F11 inside tournament, dynamic 1..11 outside tournament)
+            // Formation & Mode Selector (scroll-safe so labels never clip)
             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                val modeCounts = if (inTournament) {
+                    listOf(5, 7, 8, 9, 11)
+                } else {
+                    val dynamicMax = players.size.coerceIn(1, 11)
+                    (listOf(dynamicMax, 5, 7, 8, 9, 11)).distinct().sorted()
+                }
                 Row(
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState()),
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    val modeCounts = if (inTournament) {
-                        listOf(5, 7, 8, 9, 11)
-                    } else {
-                        val dynamicMax = players.size.coerceIn(1, 11)
-                        (listOf(dynamicMax, 5, 7, 8, 9, 11)).distinct().sorted()
-                    }
                     modeCounts.forEach { count ->
                         FilterChip(
                             selected = formationPlayerCount == count,
@@ -528,13 +530,11 @@ fun TacticalPitchScreen(
                                     fontWeight = FontWeight.Bold,
                                     maxLines = 1
                                 )
-                            },
-                            modifier = Modifier.weight(1f)
+                            }
                         )
                     }
                 }
 
-                // 11-player (or 7/9) formation system selector
                 AnimatedVisibility(visible = formationPlayerCount == 11) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
@@ -544,7 +544,14 @@ fun TacticalPitchScreen(
                             FilterChip(
                                 selected = formationSystem == system,
                                 onClick = { formationSystem = system },
-                                label = { Text(system, fontSize = 10.sp, fontWeight = FontWeight.Bold) },
+                                label = {
+                                    Text(
+                                        text = system,
+                                        fontSize = 10.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        maxLines = 1
+                                    )
+                                },
                                 modifier = Modifier.weight(1f)
                             )
                         }
@@ -561,7 +568,7 @@ fun TacticalPitchScreen(
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = 10.dp, vertical = 6.dp),
+                        .padding(horizontal = 10.dp, vertical = 7.dp),
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
@@ -577,7 +584,7 @@ fun TacticalPitchScreen(
                             text = if (swapSourcePlayerId != null) {
                                 "Selecciona otro jugador para permutar posición"
                             } else {
-                                "Toca un jugador para ver ficha • Arrastra para mover"
+                                "Toca un jugador para ficha • Arrastra para mover"
                             },
                             fontSize = 11.sp,
                             fontWeight = FontWeight.SemiBold,
@@ -594,19 +601,18 @@ fun TacticalPitchScreen(
                             color = MaterialTheme.colorScheme.error,
                             modifier = Modifier
                                 .clickable { swapSourcePlayerId = null }
-                                .padding(horizontal = 6.dp, vertical = 2.dp)
+                                .padding(horizontal = 8.dp, vertical = 4.dp)
                         )
                     }
                 }
             }
 
-            // PITCH + SIDE BENCH ROW (per sketch: pitch on left/main, bench column cleanly on right side)
+            // PITCH + SIDE BENCH ROW
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalAlignment = Alignment.Top
             ) {
-                // GREEN PITCH CANVAS + INTERACTIVE BADGES
                 Box(
                     modifier = Modifier
                         .weight(1f)
@@ -635,7 +641,6 @@ fun TacticalPitchScreen(
                         val stroke = Stroke(width = 2.4.dp.toPx())
                         val margin = 16.dp.toPx()
 
-                        // Outer boundary
                         drawRect(
                             color = lineColor,
                             topLeft = Offset(margin, margin),
@@ -643,13 +648,11 @@ fun TacticalPitchScreen(
                             style = stroke
                         )
 
-                        // Halfway line & center circle
                         val midY = h / 2f
                         drawLine(lineColor, Offset(margin, midY), Offset(w - margin, midY), strokeWidth = stroke.width)
                         drawCircle(lineColor, radius = 42.dp.toPx(), center = Offset(w / 2f, midY), style = stroke)
                         drawCircle(lineColor, radius = 3.5.dp.toPx(), center = Offset(w / 2f, midY))
 
-                        // Top & Bottom penalty areas + semi-circle arcs
                         val boxW = w * 0.54f
                         val boxH = h * 0.15f
                         val boxLeft = (w - boxW) / 2f
@@ -662,14 +665,13 @@ fun TacticalPitchScreen(
                         drawRect(lineColor, Offset(goalBoxLeft, margin), Size(goalBoxW, goalBoxH), style = stroke)
                         drawRect(lineColor, Offset(goalBoxLeft, h - margin - goalBoxH), Size(goalBoxW, goalBoxH), style = stroke)
 
-                        // Goals outside touchline
                         val netW = w * 0.26f
                         val netH = 10.dp.toPx()
                         drawRect(Color.White.copy(alpha = 0.55f), Offset((w - netW) / 2f, margin - netH), Size(netW, netH), style = stroke)
                         drawRect(Color.White.copy(alpha = 0.55f), Offset((w - netW) / 2f, h - margin), Size(netW, netH), style = stroke)
                     }
 
-                    // Player Shield Badges & Ball
+                    // Player Cards & Smooth 2D Soccer Ball Overlay
                     BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
                         val pitchWidthPx = with(density) { maxWidth.toPx() }
                         val pitchHeightPx = with(density) { maxHeight.toPx() }
@@ -678,51 +680,7 @@ fun TacticalPitchScreen(
                         val cardWPx = with(density) { cardW.toPx() }
                         val cardHPx = with(density) { cardH.toPx() }
 
-                        // 2D Moving Ball + Estela Trail
-                        if (isBallSimulationActive) {
-                            trailPoints.forEachIndexed { tIdx, pt ->
-                                val alpha = ((tIdx + 1).toFloat() / trailPoints.size.coerceAtLeast(1)) * 0.42f
-                                val trailSize = (8 + tIdx * 2).dp
-                                val halfTrailPx = with(density) { (trailSize / 2).toPx() }
-                                Box(
-                                    modifier = Modifier
-                                        .offset {
-                                            IntOffset(
-                                                (pitchWidthPx * pt.x - halfTrailPx).roundToInt(),
-                                                (pitchHeightPx * pt.y - halfTrailPx).roundToInt()
-                                            )
-                                        }
-                                        .size(trailSize)
-                                        .background(Color.White.copy(alpha = alpha), CircleShape)
-                                )
-                            }
-
-                            val ballRadiusPx = with(density) { 10.dp.toPx() }
-                            Box(
-                                modifier = Modifier
-                                    .offset {
-                                        IntOffset(
-                                            (pitchWidthPx * ballX.value - ballRadiusPx).roundToInt(),
-                                            (pitchHeightPx * ballY.value - ballRadiusPx).roundToInt()
-                                        )
-                                    }
-                                    .size(20.dp)
-                                    .zIndex(5f)
-                                    .rotate(ballRotation.value)
-                                    .background(Color.White, CircleShape)
-                                    .border(1.2.dp, Color(0xFF0F172A), CircleShape),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                Icon(
-                                    Icons.Default.SportsSoccer,
-                                    contentDescription = null,
-                                    tint = Color(0xFF0F172A),
-                                    modifier = Modifier.size(15.dp)
-                                )
-                            }
-                        }
-
-                        // Render each Starter Card on the pitch
+                        // Starter cards on pitch
                         starters.forEachIndexed { index, player ->
                             val pos = tacticalPositions.getOrElse(index) { PitchPosition(0.5f, 0.5f, "JUG") }
                             val isSelectedForSwap = player.id == swapSourcePlayerId
@@ -737,7 +695,7 @@ fun TacticalPitchScreen(
                                     isReceiving -> 1.09f
                                     else -> 1f
                                 },
-                                animationSpec = spring(dampingRatio = 0.6f),
+                                animationSpec = spring(dampingRatio = 0.62f),
                                 label = "player_scale"
                             )
 
@@ -756,6 +714,7 @@ fun TacticalPitchScreen(
                                 isGoalkeeper = player.isGoalkeeper || index == 0,
                                 ratingPct = ratingPct,
                                 isHighlighted = isSelectedForSwap || isHoveredDrop,
+                                isReceiving = isReceiving,
                                 modifier = Modifier
                                     .offset { IntOffset(finalX.roundToInt(), finalY.roundToInt()) }
                                     .size(width = cardW, height = cardH)
@@ -811,14 +770,63 @@ fun TacticalPitchScreen(
                                     .testTag("pitch_player_${player.id}")
                             )
                         }
+
+                        // 60fps 2D Soccer Ball Canvas Overlay (curved trail, shadow, rolling panels, arrival ripple)
+                        if (isBallSimulationActive) {
+                            Canvas(
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .zIndex(6f)
+                            ) {
+                                val t = passProgress.value.coerceIn(0f, 1f)
+                                val p0 = Offset(size.width * passStartPos.x, size.height * passStartPos.y)
+                                val ctrl = Offset(size.width * passCtrlPos.x, size.height * passCtrlPos.y)
+                                val p1 = Offset(size.width * passEndPos.x, size.height * passEndPos.y)
+
+                                // Smooth fading curved pass trail while ball is in flight
+                                if (t in 0.02f..0.98f) {
+                                    val trailSteps = 6
+                                    for (s in trailSteps downTo 1) {
+                                        val tt = (t - s * 0.045f).coerceAtLeast(0f)
+                                        val pt = evalQuadBezier(p0, ctrl, p1, tt)
+                                        val fade = ((trailSteps + 1 - s).toFloat() / (trailSteps + 1)) * 0.45f
+                                        val r = (3.5f + (trailSteps - s) * 0.85f).dp.toPx()
+                                        drawCircle(
+                                            color = Color.White.copy(alpha = fade),
+                                            radius = r,
+                                            center = pt
+                                        )
+                                    }
+                                }
+
+                                // Receiver arrival ripple ring
+                                val rippleT = arrivalRipple.value
+                                if (rippleT in 0.01f..0.98f) {
+                                    val rippleRadius = (12f + rippleT * 26f).dp.toPx()
+                                    drawCircle(
+                                        color = Color(0xFFF59E0B).copy(alpha = (1f - rippleT) * 0.72f),
+                                        radius = rippleRadius,
+                                        center = p1,
+                                        style = Stroke(width = 2.2.dp.toPx())
+                                    )
+                                }
+
+                                val ballCenter = evalQuadBezier(p0, ctrl, p1, t)
+                                drawSoccerBall2D(
+                                    center = ballCenter,
+                                    radius = 10.5.dp.toPx(),
+                                    rotationDeg = ballRotation.value
+                                )
+                            }
+                        }
                     }
                 }
 
-                // SINGLE COMPACT SIDE BENCH COLUMN (right edge outside pitch, never overlaps pitch)
+                // Compact side bench column
                 if (bench.isNotEmpty()) {
                     Card(
                         modifier = Modifier
-                            .width(72.dp)
+                            .width(74.dp)
                             .height(340.dp),
                         shape = RoundedCornerShape(14.dp),
                         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f)),
@@ -837,7 +845,8 @@ fun TacticalPitchScreen(
                                 fontSize = 8.sp,
                                 fontWeight = FontWeight.Black,
                                 color = Color(0xFFF59E0B),
-                                textAlign = TextAlign.Center
+                                textAlign = TextAlign.Center,
+                                maxLines = 1
                             )
 
                             bench.forEach { bPlayer ->
@@ -849,8 +858,9 @@ fun TacticalPitchScreen(
                                     isGoalkeeper = bPlayer.isGoalkeeper,
                                     ratingPct = ratingPct,
                                     isHighlighted = isSel,
+                                    isReceiving = false,
                                     modifier = Modifier
-                                        .size(width = 58.dp, height = 64.dp)
+                                        .size(width = 60.dp, height = 64.dp)
                                         .clickable { handlePlayerClick(bPlayer) }
                                         .testTag("bench_player_${bPlayer.id}")
                                 )
@@ -860,7 +870,7 @@ fun TacticalPitchScreen(
                 }
             }
 
-            // Share / Save Action Button
+            // Unified Export / Share Action Button
             Button(
                 onClick = {
                     val bmp = generateTacticalPitchBitmap(context, team, starters.toList(), formationPlayerCount, formationSystem)
@@ -908,6 +918,82 @@ fun TacticalPitchScreen(
     }
 }
 
+private fun DrawScope.drawSoccerBall2D(
+    center: Offset,
+    radius: Float,
+    rotationDeg: Float
+) {
+    // Ground drop shadow
+    drawOval(
+        color = Color.Black.copy(alpha = 0.34f),
+        topLeft = Offset(center.x - radius * 0.85f, center.y + radius * 0.55f),
+        size = Size(radius * 1.7f, radius * 0.65f)
+    )
+
+    // Base ivory leather sphere
+    drawCircle(
+        color = Color(0xFFF8FAFC),
+        radius = radius,
+        center = center
+    )
+
+    // Rotating center pentagon & seam geometry
+    val rad = (rotationDeg * PI / 180.0).toFloat()
+    val pentR = radius * 0.40f
+    val centerPentagon = Path()
+    val vertexOffsets = Array(5) { idx ->
+        val angle = rad + (idx * 2f * PI.toFloat() / 5f)
+        Offset(
+            x = center.x + pentR * cos(angle),
+            y = center.y + pentR * sin(angle)
+        )
+    }
+    vertexOffsets.forEachIndexed { idx, pt ->
+        if (idx == 0) centerPentagon.moveTo(pt.x, pt.y) else centerPentagon.lineTo(pt.x, pt.y)
+    }
+    centerPentagon.close()
+
+    val darkPatch = Color(0xFF0F172A)
+    drawPath(path = centerPentagon, color = darkPatch)
+
+    // Radiating seam lines + outer rim patches
+    vertexOffsets.forEachIndexed { idx, v ->
+        val angle = rad + (idx * 2f * PI.toFloat() / 5f)
+        val outer = Offset(
+            x = center.x + radius * 0.94f * cos(angle),
+            y = center.y + radius * 0.94f * sin(angle)
+        )
+        drawLine(
+            color = darkPatch,
+            start = v,
+            end = outer,
+            strokeWidth = (radius * 0.12f).coerceAtLeast(1.2f),
+            cap = StrokeCap.Round
+        )
+        drawCircle(
+            color = darkPatch,
+            radius = radius * 0.18f,
+            center = Offset(
+                x = center.x + radius * 0.84f * cos(angle),
+                y = center.y + radius * 0.84f * sin(angle)
+            )
+        )
+    }
+
+    // Specular highlight & crisp outer outline
+    drawCircle(
+        color = Color.White.copy(alpha = 0.55f),
+        radius = radius * 0.24f,
+        center = Offset(center.x - radius * 0.30f, center.y - radius * 0.32f)
+    )
+    drawCircle(
+        color = darkPatch,
+        radius = radius,
+        center = center,
+        style = Stroke(width = (radius * 0.13f).coerceAtLeast(1.3f))
+    )
+}
+
 @Composable
 private fun PitchPlayerShieldCard(
     player: Player,
@@ -915,35 +1001,39 @@ private fun PitchPlayerShieldCard(
     isGoalkeeper: Boolean,
     ratingPct: Int,
     isHighlighted: Boolean,
+    isReceiving: Boolean = false,
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
     val firstName = remember(player.name) {
         player.name.trim().split(" ").firstOrNull().orEmpty().ifBlank { player.name }
     }
+    val shape = RoundedCornerShape(12.dp)
+    val borderColor = when {
+        isHighlighted -> Color.White
+        isReceiving -> Color(0xFF10B981)
+        else -> Color(0xFFF59E0B)
+    }
 
     Surface(
-        modifier = modifier.clip(ShieldBadgeShape),
-        shape = ShieldBadgeShape,
-        color = if (isHighlighted) Color(0xFFF59E0B) else Color(0xFF0F172A).copy(alpha = 0.92f),
+        modifier = modifier.clip(shape),
+        shape = shape,
+        color = if (isHighlighted) Color(0xFFF59E0B) else Color(0xFF0F172A).copy(alpha = 0.94f),
         border = BorderStroke(
-            width = if (isHighlighted) 2.dp else 1.2.dp,
-            color = if (isHighlighted) Color.White else Color(0xFFF59E0B)
+            width = if (isHighlighted || isReceiving) 2.dp else 1.2.dp,
+            color = borderColor
         ),
         shadowElevation = 4.dp
     ) {
         Column(
             modifier = Modifier
                 .fillMaxSize()
-                .padding(horizontal = 3.dp, vertical = 2.dp),
+                .padding(horizontal = 4.dp, vertical = 3.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.SpaceBetween
         ) {
-            // Top Row: #Dorsal (left) + Photo or Jersey (right)
             Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(top = 1.dp),
+                modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
@@ -964,40 +1054,41 @@ private fun PitchPlayerShieldCard(
                         contentDescription = player.name,
                         contentScale = ContentScale.Crop,
                         modifier = Modifier
-                            .size(24.dp)
-                            .clip(RoundedCornerShape(5.dp))
-                            .border(1.dp, Color(0xFFF59E0B), RoundedCornerShape(5.dp))
+                            .size(22.dp)
+                            .clip(CircleShape)
+                            .border(1.dp, Color(0xFFF59E0B), CircleShape)
                     )
                 } else {
                     TeamJerseyView(
                         team = team,
                         isGoalkeeper = isGoalkeeper,
                         dorsal = player.dorsal,
-                        size = 24.dp
+                        size = 22.dp
                     )
                 }
             }
 
-            // Bottom: Name & % Rating inside shield tip
-            Column(
-                horizontalAlignment = Alignment.CenterHorizontally,
-                modifier = Modifier.padding(bottom = 3.dp)
+            Text(
+                text = firstName,
+                fontSize = 9.sp,
+                fontWeight = FontWeight.Bold,
+                color = if (isHighlighted) Color.Black else Color.White,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                lineHeight = 10.sp
+            )
+
+            Surface(
+                shape = RoundedCornerShape(6.dp),
+                color = if (isHighlighted) Color.Black.copy(alpha = 0.16f) else Color(0xFFF59E0B).copy(alpha = 0.16f)
             ) {
-                Text(
-                    text = firstName,
-                    fontSize = 8.sp,
-                    fontWeight = FontWeight.Bold,
-                    color = if (isHighlighted) Color.Black else Color.White,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    lineHeight = 9.sp
-                )
                 Text(
                     text = "$ratingPct%",
                     fontSize = 8.sp,
                     fontWeight = FontWeight.Black,
                     color = if (isHighlighted) Color.Black else Color(0xFFF59E0B),
-                    lineHeight = 9.sp
+                    maxLines = 1,
+                    modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp)
                 )
             }
         }

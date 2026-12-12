@@ -255,7 +255,8 @@ enum class ChampionDesignMode {
         customPhoto: Bitmap? = null,
         designMode: ChampionDesignMode = ChampionDesignMode.CENTERED_CONTAINED,
         context: Context? = null,
-        applyVibrantFilter: Boolean = false
+        applyVibrantFilter: Boolean = false,
+        photoOpacity: Float = 1f
     ): Bitmap {
         val bitmap = Bitmap.createBitmap(CARD_SIZE, CARD_SIZE, Bitmap.Config.ARGB_8888)
         val canvas = Canvas(bitmap)
@@ -273,7 +274,9 @@ enum class ChampionDesignMode {
         bgPaint.shader = gradient
         canvas.drawRect(0f, 0f, CARD_SIZE.toFloat(), CARD_SIZE.toFloat(), bgPaint)
 
-        val photoPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
+        val photoPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG).apply {
+            alpha = (photoOpacity.coerceIn(0.15f, 1f) * 255f).toInt()
+        }
         if (applyVibrantFilter) {
             val cm = android.graphics.ColorMatrix().apply {
                 setSaturation(1.18f)

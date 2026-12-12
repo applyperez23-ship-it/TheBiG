@@ -3,30 +3,129 @@ package com.example.ui.viewmodel
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
-import com.example.data.local.entity.Match
-import com.example.data.local.entity.MatchEvent
-import com.example.data.local.entity.Player
+import com.example.data.local.entity.AwardTimingModes
 import com.example.data.local.entity.Team
 import com.example.data.local.entity.Tournament
 import com.example.data.local.entity.TournamentModes
-import com.example.data.local.entity.AwardTimingModes
-import com.example.data.local.entity.TournamentTeamCrossRef
 import com.example.data.repository.TheBiGRepository
+import com.example.domain.rules.StandingsCalculator
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 
+enum class TournamentStatusKind {
+    PLANNING,
+    IN_PROGRESS,
+    LIVE_NOW,
+    FINISHED
+}
+
+data class TournamentSummary(
+    val tournamentId: Long,
+    val enrolledCount: Int,
+    val playedMatches: Int,
+    val totalMatches: Int,
+    val liveMatches: Int,
+    val statusKind: TournamentStatusKind,
+    val statusLabel: String,
+    val highlightTeam: Team? = null,
+    val highlightLabel: String = "",
+    val isChampion: Boolean = false
+)
+
 class TournamentViewModel(private val repository: TheBiGRepository) : ViewModel() {
 
-    // Clean initial state: zero tournaments loaded
     val tournaments: StateFlow<List<Tournament>> = repository.allTournaments
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
     val allTeams: StateFlow<List<Team>> = repository.allTeams
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val tournamentSummaries: StateFlow<Map<Long, TournamentSummary>> = combine(
+        repository.allTournaments,
+        repository.allTeams,
+        repository.allMatches,
+        repository.allCrossRefs
+    ) { tourneys, teams, matches, crossRefs ->
+        val teamMap = teams.associateBy { it.id }
+        val matchesByTournament = matches.groupBy { it.tournamentId }
+        val crossRefsByTournament = crossRefs.groupBy { it.tournamentId }
+
+        tourneys.associate { tournament ->
+            val tRefs = crossRefsByTournament[tournament.id].orEmpty()
+            val enrolledTeams = tRefs.mapNotNull { teamMap[it.teamId] }
+            val withdrawnIds = tRefs.filter { it.isWithdrawn }.map { it.teamId }.toSet()
+            val tMatches = matchesByTournament[tournament.id].orEmpty()
+
+            val totalMatches = tMatches.size
+            val playedMatches = tMatches.count { it.status == "FINISHED" }
+            val liveMatches = tMatches.count { it.status == "LIVE" }
+
+            val champTeam = tournament.championTeamId?.let { teamMap[it] }
+            val isFinished = tournament.status == "FINISHED" ||
+                champTeam != null ||
+                (totalMatches > 0 && playedMatches == totalMatches)
+
+            val (statusKind, statusLabel) = when {
+                isFinished -> TournamentStatusKind.FINISHED to "Finalizado"
+                liveMatches > 0 -> TournamentStatusKind.LIVE_NOW to "En Vivo"
+                playedMatches > 0 || totalMatches > 0 -> TournamentStatusKind.IN_PROGRESS to "En Curso"
+                else -> TournamentStatusKind.PLANNING to "Por Iniciar"
+            }
+
+            val standings = if (enrolledTeams.isNotEmpty()) {
+                StandingsCalculator.calculate(enrolledTeams, tMatches, withdrawnIds)
+            } else {
+                emptyList()
+            }
+            val activeStandings = standings.filter { !it.isWithdrawn }
+
+            val highlightTeam: Team?
+            val highlightLabel: String
+            val isChamp: Boolean
+
+            when {
+                champTeam != null -> {
+                    highlightTeam = champTeam
+                    highlightLabel = "Campeón del torneo"
+                    isChamp = true
+                }
+                playedMatches > 0 && activeStandings.isNotEmpty() -> {
+                    val leader = activeStandings.first()
+                    highlightTeam = leader.team
+                    highlightLabel = "Líder • ${leader.pts} pts (${leader.pj} PJ)"
+                    isChamp = false
+                }
+                enrolledTeams.isNotEmpty() -> {
+                    highlightTeam = enrolledTeams.first()
+                    highlightLabel = "${enrolledTeams.size} clubes inscritos"
+                    isChamp = false
+                }
+                else -> {
+                    highlightTeam = null
+                    highlightLabel = "Sin clubes inscritos aún"
+                    isChamp = false
+                }
+            }
+
+            tournament.id to TournamentSummary(
+                tournamentId = tournament.id,
+                enrolledCount = enrolledTeams.size,
+                playedMatches = playedMatches,
+                totalMatches = totalMatches,
+                liveMatches = liveMatches,
+                statusKind = statusKind,
+                statusLabel = statusLabel,
+                highlightTeam = highlightTeam,
+                highlightLabel = highlightLabel,
+                isChampion = isChamp
+            )
+        }
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyMap())
 
     private val _selectedTournamentId = MutableStateFlow<Long?>(null)
     val selectedTournamentId: StateFlow<Long?> = _selectedTournamentId.asStateFlow()

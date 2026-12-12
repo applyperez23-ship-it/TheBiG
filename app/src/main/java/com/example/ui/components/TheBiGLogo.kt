@@ -10,6 +10,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
@@ -19,6 +20,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -27,7 +29,8 @@ import com.example.ui.theme.DisplayFontFamily
 
 /**
  * Official Unified TheBiG Logo:
- * Uses the minimalist geometric trophy & soccer pentagon emblem on dark navy (#0F172A).
+ * Renders the exact user-provided trophy & soccer pentagon emblem on dark navy (#0E1629)
+ * with theme-aware brand wordmark.
  */
 @Composable
 fun TheBiGLogo(
@@ -39,15 +42,15 @@ fun TheBiGLogo(
         modifier = modifier,
         verticalAlignment = Alignment.CenterVertically
     ) {
-        val corner = (size * 0.24f)
+        val corner = (size * 0.25f)
         Box(
             modifier = Modifier
                 .size(size)
                 .clip(RoundedCornerShape(corner))
-                .background(Color(0xFF0F172A))
+                .background(Color(0xFF0E1629))
                 .border(
-                    width = (size * 0.035f).coerceAtLeast(1.dp),
-                    color = Color(0xFFF59E0B).copy(alpha = 0.45f),
+                    width = (size * 0.032f).coerceAtLeast(1.dp),
+                    color = Color(0xFFF59E0B).copy(alpha = 0.55f),
                     shape = RoundedCornerShape(corner)
                 ),
             contentAlignment = Alignment.Center
@@ -66,16 +69,21 @@ fun TheBiGLogo(
                 Text(
                     text = "The",
                     fontFamily = DisplayFontFamily,
-                    fontWeight = FontWeight.Medium,
-                    fontSize = (size.value * 0.50f).sp,
-                    color = Color.White
+                    fontWeight = FontWeight.SemiBold,
+                    fontSize = (size.value * 0.48f).sp,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    maxLines = 1,
+                    softWrap = false
                 )
                 Text(
                     text = "BiG",
                     fontFamily = DisplayFontFamily,
                     fontWeight = FontWeight.Black,
-                    fontSize = (size.value * 0.60f).sp,
-                    color = Color(0xFFF59E0B)
+                    fontSize = (size.value * 0.58f).sp,
+                    color = Color(0xFFF59E0B),
+                    maxLines = 1,
+                    softWrap = false,
+                    overflow = TextOverflow.Clip
                 )
             }
         }

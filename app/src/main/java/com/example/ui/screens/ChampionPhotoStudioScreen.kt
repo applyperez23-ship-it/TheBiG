@@ -21,7 +21,6 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectDragGestures
-import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -38,13 +37,13 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.AutoFixHigh
 import androidx.compose.material.icons.filled.EmojiEvents
+import androidx.compose.material.icons.filled.Opacity
 import androidx.compose.material.icons.filled.OpenWith
 import androidx.compose.material.icons.filled.Photo
 import androidx.compose.material.icons.filled.Refresh
@@ -72,11 +71,12 @@ import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ColorFilter
@@ -89,11 +89,11 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.zIndex
 import com.example.TheBiGApp
 import com.example.data.local.entity.Player
 import com.example.data.local.entity.Team
@@ -146,6 +146,7 @@ fun ChampionPhotoStudioScreen(
     var players by remember { mutableStateOf(teamPlayers) }
     var customPhotoBitmap by remember { mutableStateOf<Bitmap?>(null) }
     var isVibrantFilter by remember { mutableStateOf(false) }
+    var photoOpacity by remember { mutableFloatStateOf(1f) }
     var selectedDesignMode by remember { mutableStateOf(GraphicCardGenerator.ChampionDesignMode.CENTERED_CONTAINED) }
     var isDecodingPhoto by remember { mutableStateOf(false) }
     var exportBitmap by remember { mutableStateOf<Bitmap?>(null) }
@@ -203,6 +204,7 @@ fun ChampionPhotoStudioScreen(
                         players = players,
                         customPhoto = customPhotoBitmap,
                         applyVibrantFilter = isVibrantFilter,
+                        photoOpacity = photoOpacity,
                         bgTransform = bgTransform,
                         crestTransform = crestTransform,
                         titleTransform = titleTransform,
@@ -216,7 +218,8 @@ fun ChampionPhotoStudioScreen(
                         customPhoto = customPhotoBitmap,
                         designMode = selectedDesignMode,
                         context = context,
-                        applyVibrantFilter = isVibrantFilter
+                        applyVibrantFilter = isVibrantFilter,
+                        photoOpacity = photoOpacity
                     )
                 }
             }
@@ -232,26 +235,22 @@ fun ChampionPhotoStudioScreen(
                         Text(
                             text = "Cuadro del Campeón",
                             fontWeight = FontWeight.Bold,
-                            fontSize = 18.sp
+                            fontSize = 18.sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
                         )
                         Text(
                             text = "${tournament.name} • ${championTeam.name}",
                             style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
                         )
                     }
                 },
                 navigationIcon = {
                     IconButton(onClick = onBack) {
                         Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Regresar")
-                    }
-                },
-                actions = {
-                    IconButton(
-                        onClick = { triggerExport() },
-                        modifier = Modifier.testTag("top_export_champion_button")
-                    ) {
-                        Icon(Icons.Default.Share, contentDescription = "Compartir o Guardar Cuadro")
                     }
                 },
                 colors = TopAppBarDefaults.topAppBarColors(
@@ -268,7 +267,7 @@ fun ChampionPhotoStudioScreen(
                 .padding(14.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            // Minimalist Team Jersey Header Strip
+            // Team Jersey Header Strip
             Card(
                 modifier = Modifier.fillMaxWidth(),
                 shape = RoundedCornerShape(16.dp),
@@ -293,7 +292,8 @@ fun ChampionPhotoStudioScreen(
                                 text = "CAMPEÓN OFICIAL",
                                 color = Color(0xFFF59E0B),
                                 fontWeight = FontWeight.Black,
-                                fontSize = 11.sp
+                                fontSize = 11.sp,
+                                maxLines = 1
                             )
                         }
                         Text(
@@ -308,7 +308,9 @@ fun ChampionPhotoStudioScreen(
                             Text(
                                 text = "Capitán: ${captain.name} (#${captain.dorsal})",
                                 fontSize = 11.sp,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
                             )
                         }
                     }
@@ -324,19 +326,19 @@ fun ChampionPhotoStudioScreen(
                     FilterChip(
                         selected = selectedDesignMode == GraphicCardGenerator.ChampionDesignMode.CENTERED_CONTAINED,
                         onClick = { selectedDesignMode = GraphicCardGenerator.ChampionDesignMode.CENTERED_CONTAINED },
-                        label = { Text("1. Centrado", fontSize = 11.sp, fontWeight = FontWeight.Bold) },
+                        label = { Text("1. Centrado", fontSize = 11.sp, fontWeight = FontWeight.Bold, maxLines = 1) },
                         modifier = Modifier.weight(1f)
                     )
                     FilterChip(
                         selected = selectedDesignMode == GraphicCardGenerator.ChampionDesignMode.SPLIT_HALF,
                         onClick = { selectedDesignMode = GraphicCardGenerator.ChampionDesignMode.SPLIT_HALF },
-                        label = { Text("2. Dividido", fontSize = 11.sp, fontWeight = FontWeight.Bold) },
+                        label = { Text("2. Dividido", fontSize = 11.sp, fontWeight = FontWeight.Bold, maxLines = 1) },
                         modifier = Modifier.weight(1f)
                     )
                     FilterChip(
                         selected = selectedDesignMode == GraphicCardGenerator.ChampionDesignMode.FULL_BACKGROUND,
                         onClick = { selectedDesignMode = GraphicCardGenerator.ChampionDesignMode.FULL_BACKGROUND },
-                        label = { Text("3. Libre", fontSize = 11.sp, fontWeight = FontWeight.Bold) },
+                        label = { Text("3. Libre", fontSize = 11.sp, fontWeight = FontWeight.Bold, maxLines = 1) },
                         modifier = Modifier.weight(1f)
                     )
                 }
@@ -350,7 +352,9 @@ fun ChampionPhotoStudioScreen(
                             photoPickerLauncher.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
                         },
                         enabled = !isDecodingPhoto,
-                        modifier = Modifier.weight(1f),
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(48.dp),
                         shape = RoundedCornerShape(12.dp)
                     ) {
                         Icon(Icons.Default.Photo, contentDescription = null, modifier = Modifier.size(16.dp))
@@ -361,7 +365,8 @@ fun ChampionPhotoStudioScreen(
                                 customPhotoBitmap != null -> "Cambiar Foto"
                                 else -> "Subir Foto"
                             },
-                            fontSize = 12.sp
+                            fontSize = 12.sp,
+                            maxLines = 1
                         )
                     }
 
@@ -370,13 +375,58 @@ fun ChampionPhotoStudioScreen(
                         colors = ButtonDefaults.buttonColors(
                             containerColor = if (isVibrantFilter) Color(0xFF10B981) else MaterialTheme.colorScheme.primary
                         ),
-                        modifier = Modifier.weight(1f),
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(48.dp),
                         shape = RoundedCornerShape(12.dp)
                     ) {
                         Icon(Icons.Default.AutoFixHigh, contentDescription = null, modifier = Modifier.size(16.dp))
                         Spacer(modifier = Modifier.width(6.dp))
-                        Text(if (isVibrantFilter) "Color Vivo ✓" else "Realzar Color", fontSize = 12.sp)
+                        Text(if (isVibrantFilter) "Color Vivo ✓" else "Realzar Color", fontSize = 12.sp, maxLines = 1)
                     }
+                }
+            }
+
+            // Photo Opacity Control (available across all 3 modes when a champion photo is loaded)
+            Card(
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(14.dp),
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f))
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 12.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Icon(
+                        Icons.Default.Opacity,
+                        contentDescription = null,
+                        tint = if (customPhotoBitmap != null) Color(0xFFF59E0B) else MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text(
+                        text = if (customPhotoBitmap != null) {
+                            "Opacidad (${(photoOpacity * 100).roundToInt()}%)"
+                        } else {
+                            "Opacidad (sube foto)"
+                        },
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = if (customPhotoBitmap != null) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1
+                    )
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Slider(
+                        value = photoOpacity,
+                        onValueChange = { photoOpacity = it },
+                        valueRange = 0.15f..1f,
+                        enabled = customPhotoBitmap != null,
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("champion_photo_opacity_slider")
+                    )
                 }
             }
 
@@ -393,10 +443,16 @@ fun ChampionPhotoStudioScreen(
                             horizontalArrangement = Arrangement.SpaceBetween,
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Row(verticalAlignment = Alignment.CenterVertically) {
+                            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
                                 Icon(Icons.Default.OpenWith, contentDescription = null, tint = Color(0xFFF59E0B), modifier = Modifier.size(16.dp))
                                 Spacer(modifier = Modifier.width(6.dp))
-                                Text("Edición Libre: Toca y arrastra o redimensiona", fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                                Text(
+                                    text = "Edición Libre: arrastra elementos o ajusta tamaño",
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
                             }
                             IconButton(
                                 onClick = {
@@ -404,10 +460,11 @@ fun ChampionPhotoStudioScreen(
                                     crestTransform = ElementTransform(0f, -0.26f, 1f)
                                     titleTransform = ElementTransform(0f, -0.02f, 1f)
                                     rosterTransform = ElementTransform(0f, 0.25f, 1f)
+                                    photoOpacity = 1f
                                 },
-                                modifier = Modifier.size(28.dp)
+                                modifier = Modifier.size(36.dp)
                             ) {
-                                Icon(Icons.Default.Refresh, contentDescription = "Restablecer", modifier = Modifier.size(16.dp))
+                                Icon(Icons.Default.Refresh, contentDescription = "Restablecer", modifier = Modifier.size(18.dp))
                             }
                         }
 
@@ -419,7 +476,7 @@ fun ChampionPhotoStudioScreen(
                                 FilterChip(
                                     selected = selectedElement == elem,
                                     onClick = { selectedElement = elem },
-                                    label = { Text(elem.label, fontSize = 10.sp) },
+                                    label = { Text(elem.label, fontSize = 10.sp, maxLines = 1) },
                                     modifier = Modifier.weight(1f)
                                 )
                             }
@@ -432,7 +489,12 @@ fun ChampionPhotoStudioScreen(
                             FreeCanvasElement.ROSTER -> rosterTransform.scale
                         }
                         Row(verticalAlignment = Alignment.CenterVertically) {
-                            Text("Tamaño (${(currentScale * 100).roundToInt()}%):", fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+                            Text(
+                                text = "Tamaño (${(currentScale * 100).roundToInt()}%):",
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 1
+                            )
                             Spacer(modifier = Modifier.width(8.dp))
                             Slider(
                                 value = currentScale,
@@ -465,7 +527,7 @@ fun ChampionPhotoStudioScreen(
                     )
                     .border(2.5.dp, teamPrimaryColor, RoundedCornerShape(18.dp))
             ) {
-                val framePx = with(density) { maxWidth.toPx() }
+                val framePx = with(density) { maxWidth.toPx() }.coerceAtLeast(1f)
 
                 when (selectedDesignMode) {
                     GraphicCardGenerator.ChampionDesignMode.CENTERED_CONTAINED -> {
@@ -474,6 +536,7 @@ fun ChampionPhotoStudioScreen(
                             team = championTeam,
                             players = players,
                             customPhoto = customPhotoBitmap,
+                            photoOpacity = photoOpacity,
                             colorFilter = vibrantColorFilter,
                             accentColor = teamPrimaryColor
                         )
@@ -484,26 +547,32 @@ fun ChampionPhotoStudioScreen(
                             team = championTeam,
                             players = players,
                             customPhoto = customPhotoBitmap,
+                            photoOpacity = photoOpacity,
                             colorFilter = vibrantColorFilter,
                             accentColor = teamPrimaryColor
                         )
                     }
                     GraphicCardGenerator.ChampionDesignMode.FULL_BACKGROUND -> {
-                        // Interactive Free-Canvas Layer 1: Background Photo
+                        val latestBgTransform by rememberUpdatedState(bgTransform)
+
+                        // Interactive Free-Canvas Layer 1: Background Photo (smooth non-canceling drag)
                         Box(
                             modifier = Modifier
                                 .fillMaxSize()
-                                .pointerInput(selectedElement) {
-                                    if (selectedElement == FreeCanvasElement.BACKGROUND) {
-                                        detectTransformGestures { _, pan, zoom, _ ->
-                                            bgTransform = bgTransform.copy(
-                                                offsetXRatio = (bgTransform.offsetXRatio + pan.x / framePx).coerceIn(-0.45f, 0.45f),
-                                                offsetYRatio = (bgTransform.offsetYRatio + pan.y / framePx).coerceIn(-0.45f, 0.45f),
-                                                scale = (bgTransform.scale * zoom).coerceIn(0.6f, 3f)
+                                .pointerInput(framePx) {
+                                    detectDragGestures(
+                                        onDragStart = { selectedElement = FreeCanvasElement.BACKGROUND },
+                                        onDrag = { change, dragAmount ->
+                                            change.consume()
+                                            val cur = latestBgTransform
+                                            bgTransform = cur.copy(
+                                                offsetXRatio = (cur.offsetXRatio + dragAmount.x / framePx).coerceIn(-0.45f, 0.45f),
+                                                offsetYRatio = (cur.offsetYRatio + dragAmount.y / framePx).coerceIn(-0.45f, 0.45f)
                                             )
                                         }
-                                    }
+                                    )
                                 }
+                                .clickable { selectedElement = FreeCanvasElement.BACKGROUND }
                         ) {
                             customPhotoBitmap?.let { bmp ->
                                 Image(
@@ -513,6 +582,7 @@ fun ChampionPhotoStudioScreen(
                                     colorFilter = vibrantColorFilter,
                                     modifier = Modifier
                                         .fillMaxSize()
+                                        .alpha(photoOpacity)
                                         .graphicsLayer(
                                             scaleX = bgTransform.scale,
                                             scaleY = bgTransform.scale,
@@ -520,7 +590,6 @@ fun ChampionPhotoStudioScreen(
                                             translationY = bgTransform.offsetYRatio * framePx
                                         )
                                 )
-                                // Light top/bottom gradient so photo stays bright and crisp
                                 Box(
                                     modifier = Modifier
                                         .fillMaxSize()
@@ -539,6 +608,7 @@ fun ChampionPhotoStudioScreen(
 
                         // Layer 2: Draggable & Resizable Crest + Jersey Badge
                         FreeCanvasDraggableItem(
+                            elementKey = FreeCanvasElement.CREST,
                             transform = crestTransform,
                             framePx = framePx,
                             isSelected = selectedElement == FreeCanvasElement.CREST,
@@ -557,6 +627,7 @@ fun ChampionPhotoStudioScreen(
 
                         // Layer 3: Draggable & Resizable Title Block
                         FreeCanvasDraggableItem(
+                            elementKey = FreeCanvasElement.TITLE,
                             transform = titleTransform,
                             framePx = framePx,
                             isSelected = selectedElement == FreeCanvasElement.TITLE,
@@ -576,14 +647,17 @@ fun ChampionPhotoStudioScreen(
                                         text = "CAMPEÓN • ${tournament.name.uppercase()}",
                                         fontSize = 9.sp,
                                         fontWeight = FontWeight.Black,
-                                        color = Color(0xFFF59E0B)
+                                        color = Color(0xFFF59E0B),
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
                                     )
                                     Text(
                                         text = championTeam.name.uppercase(),
                                         fontSize = 16.sp,
                                         fontWeight = FontWeight.Black,
                                         color = Color.White,
-                                        maxLines = 1
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
                                     )
                                 }
                             }
@@ -591,6 +665,7 @@ fun ChampionPhotoStudioScreen(
 
                         // Layer 4: Draggable & Resizable Squad Roster
                         FreeCanvasDraggableItem(
+                            elementKey = FreeCanvasElement.ROSTER,
                             transform = rosterTransform,
                             framePx = framePx,
                             isSelected = selectedElement == FreeCanvasElement.ROSTER,
@@ -606,7 +681,6 @@ fun ChampionPhotoStudioScreen(
                             }
                         }
 
-                        // Footer watermark
                         Text(
                             text = "TheBiG • ${ChampionAwardInfo.getCurrentMonthYearSpanish()}",
                             fontSize = 10.sp,
@@ -620,7 +694,7 @@ fun ChampionPhotoStudioScreen(
                 }
             }
 
-            // Export & Share Action
+            // Unified Export & Share Action
             Button(
                 onClick = { triggerExport() },
                 colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.primary),
@@ -653,6 +727,7 @@ private fun CenteredChampionPreview(
     team: Team,
     players: List<Player>,
     customPhoto: Bitmap?,
+    photoOpacity: Float,
     colorFilter: ColorFilter?,
     accentColor: Color
 ) {
@@ -673,7 +748,7 @@ private fun CenteredChampionPreview(
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
             )
-            Text("EDICIÓN ${tournament.edition.uppercase()}", fontSize = 9.sp, color = Color(0xFFCBD5E1))
+            Text("EDICIÓN ${tournament.edition.uppercase()}", fontSize = 9.sp, color = Color(0xFFCBD5E1), maxLines = 1)
         }
 
         Box(contentAlignment = Alignment.Center) {
@@ -685,6 +760,7 @@ private fun CenteredChampionPreview(
                     colorFilter = colorFilter,
                     modifier = Modifier
                         .size(width = 140.dp, height = 104.dp)
+                        .alpha(photoOpacity)
                         .clip(RoundedCornerShape(14.dp))
                         .border(2.dp, accentColor, RoundedCornerShape(14.dp))
                 )
@@ -708,7 +784,8 @@ private fun CenteredChampionPreview(
                 fontSize = 16.sp,
                 fontWeight = FontWeight.Black,
                 color = Color(0xFFF59E0B),
-                maxLines = 1
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
             )
             Spacer(modifier = Modifier.height(6.dp))
             CompactTwoColumnRoster(players = players)
@@ -729,6 +806,7 @@ private fun SplitChampionPreview(
     team: Team,
     players: List<Player>,
     customPhoto: Bitmap?,
+    photoOpacity: Float,
     colorFilter: ColorFilter?,
     accentColor: Color
 ) {
@@ -743,7 +821,14 @@ private fun SplitChampionPreview(
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
             Text("★ CAMPEÓN OFICIAL ★", fontSize = 10.sp, fontWeight = FontWeight.Black, color = Color(0xFFF59E0B))
-            Text(tournament.name.uppercase(), fontSize = 14.sp, fontWeight = FontWeight.Black, color = Color.White, maxLines = 1)
+            Text(
+                text = tournament.name.uppercase(),
+                fontSize = 14.sp,
+                fontWeight = FontWeight.Black,
+                color = Color.White,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
         }
 
         Row(
@@ -768,6 +853,7 @@ private fun SplitChampionPreview(
                         colorFilter = colorFilter,
                         modifier = Modifier
                             .fillMaxSize()
+                            .alpha(photoOpacity)
                             .clip(RoundedCornerShape(14.dp))
                             .border(2.dp, accentColor, RoundedCornerShape(14.dp))
                     )
@@ -858,6 +944,7 @@ private fun CompactTwoColumnRoster(players: List<Player>, modifier: Modifier = M
 
 @Composable
 private fun FreeCanvasDraggableItem(
+    elementKey: FreeCanvasElement,
     transform: ElementTransform,
     framePx: Float,
     isSelected: Boolean,
@@ -865,8 +952,14 @@ private fun FreeCanvasDraggableItem(
     onUpdate: (ElementTransform) -> Unit,
     content: @Composable () -> Unit
 ) {
+    val latestTransform by rememberUpdatedState(transform)
+    val latestOnSelect by rememberUpdatedState(onSelect)
+    val latestOnUpdate by rememberUpdatedState(onUpdate)
+
     Box(
-        modifier = Modifier.fillMaxSize(),
+        modifier = Modifier
+            .fillMaxSize()
+            .zIndex(if (isSelected) 5f else 1f),
         contentAlignment = Alignment.Center
     ) {
         Box(
@@ -879,25 +972,26 @@ private fun FreeCanvasDraggableItem(
                 }
                 .graphicsLayer(scaleX = transform.scale, scaleY = transform.scale)
                 .border(
-                    width = if (isSelected) 1.5.dp else 0.dp,
+                    width = if (isSelected) 1.8.dp else 0.dp,
                     color = if (isSelected) Color(0xFFF59E0B) else Color.Transparent,
                     shape = RoundedCornerShape(10.dp)
                 )
-                .pointerInput(transform) {
+                .pointerInput(elementKey, framePx) {
                     detectDragGestures(
-                        onDragStart = { onSelect() },
+                        onDragStart = { latestOnSelect() },
                         onDrag = { change, dragAmount ->
                             change.consume()
-                            onUpdate(
-                                transform.copy(
-                                    offsetXRatio = (transform.offsetXRatio + dragAmount.x / framePx).coerceIn(-0.42f, 0.42f),
-                                    offsetYRatio = (transform.offsetYRatio + dragAmount.y / framePx).coerceIn(-0.42f, 0.42f)
+                            val cur = latestTransform
+                            latestOnUpdate(
+                                cur.copy(
+                                    offsetXRatio = (cur.offsetXRatio + dragAmount.x / framePx).coerceIn(-0.42f, 0.42f),
+                                    offsetYRatio = (cur.offsetYRatio + dragAmount.y / framePx).coerceIn(-0.42f, 0.42f)
                                 )
                             )
                         }
                     )
                 }
-                .clickable { onSelect() }
+                .clickable { latestOnSelect() }
         ) {
             content()
         }
@@ -905,7 +999,7 @@ private fun FreeCanvasDraggableItem(
 }
 
 /**
- * Renders the Mode 3 free-canvas layout onto an exact 1080x1080 bitmap preserving user positions & scales.
+ * Renders the Mode 3 free-canvas layout onto an exact 1080x1080 bitmap preserving user positions, scales & photo opacity.
  */
 private fun renderFreeCanvasChampionBitmap(
     context: Context,
@@ -914,6 +1008,7 @@ private fun renderFreeCanvasChampionBitmap(
     players: List<Player>,
     customPhoto: Bitmap?,
     applyVibrantFilter: Boolean,
+    photoOpacity: Float,
     bgTransform: ElementTransform,
     crestTransform: ElementTransform,
     titleTransform: ElementTransform,
@@ -937,7 +1032,9 @@ private fun renderFreeCanvasChampionBitmap(
     canvas.drawRect(0f, 0f, size.toFloat(), size.toFloat(), bgPaint)
 
     if (customPhoto != null) {
-        val photoPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
+        val photoPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG).apply {
+            alpha = (photoOpacity.coerceIn(0.15f, 1f) * 255f).toInt()
+        }
         if (applyVibrantFilter) {
             val cm = android.graphics.ColorMatrix().apply { setSaturation(1.22f) }
             photoPaint.colorFilter = android.graphics.ColorMatrixColorFilter(cm)

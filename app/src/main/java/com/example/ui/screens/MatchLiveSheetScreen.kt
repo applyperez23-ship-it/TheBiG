@@ -223,12 +223,16 @@ fun MatchLiveSheetScreen(
                         Text(
                             text = "Acta del Partido",
                             fontWeight = FontWeight.Bold,
-                            fontSize = 18.sp
+                            fontSize = 18.sp,
+                            maxLines = 1,
+                            overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis
                         )
                         Text(
                             text = "${tournament?.name ?: "TheBiG"} • ${currentMatch.roundName}",
                             style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis
                         )
                     }
                 },
@@ -306,8 +310,8 @@ fun MatchLiveSheetScreen(
                                 color = MaterialTheme.colorScheme.onSurface
                             )
                         }
-                        IconButton(onClick = { viewModel.dismissTimerAlert(context) }, modifier = Modifier.size(28.dp)) {
-                            Icon(Icons.Default.Close, contentDescription = "Cerrar aviso", modifier = Modifier.size(16.dp))
+                        IconButton(onClick = { viewModel.dismissTimerAlert(context) }, modifier = Modifier.size(48.dp)) {
+                            Icon(Icons.Default.Close, contentDescription = "Cerrar aviso", modifier = Modifier.size(18.dp))
                         }
                     }
                 }
@@ -656,7 +660,8 @@ fun MatchLiveSheetScreen(
                                     fontWeight = FontWeight.Bold,
                                     fontSize = 13.sp,
                                     textAlign = TextAlign.Center,
-                                    maxLines = 1
+                                    maxLines = 1,
+                                    overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis
                                 )
                                 if (currentMatch.status != "FINISHED") {
                                     Text(
@@ -737,7 +742,8 @@ fun MatchLiveSheetScreen(
                                     fontWeight = FontWeight.Bold,
                                     fontSize = 13.sp,
                                     textAlign = TextAlign.Center,
-                                    maxLines = 1
+                                    maxLines = 1,
+                                    overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis
                                 )
                                 if (currentMatch.status != "FINISHED") {
                                     Text(
@@ -1223,7 +1229,10 @@ fun IncidentTimelineItem(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween
         ) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier.weight(1f).padding(end = 8.dp)
+            ) {
                 Box(
                     modifier = Modifier
                         .size(34.dp)
@@ -1240,7 +1249,7 @@ fun IncidentTimelineItem(
 
                 Spacer(modifier = Modifier.width(10.dp))
 
-                Column {
+                Column(modifier = Modifier.weight(1f)) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         when (event.eventType) {
                             "GOAL" -> {
@@ -1295,12 +1304,18 @@ fun IncidentTimelineItem(
                             append(" • ${team.name}")
                         }
                     }
-                    Text(text = playerText, fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Text(
+                        text = playerText,
+                        fontSize = 12.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 2,
+                        overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis
+                    )
                 }
             }
 
             if (canDelete) {
-                IconButton(onClick = onDelete) {
+                IconButton(onClick = onDelete, modifier = Modifier.size(48.dp)) {
                     Icon(
                         imageVector = Icons.Default.Delete,
                         contentDescription = "Eliminar incidencia",
@@ -1437,23 +1452,27 @@ fun TwoStepGoalIncidentDialog(
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
+                    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
                         TeamCrestView(team = currentTeam, size = 32.dp)
                         Spacer(modifier = Modifier.width(8.dp))
-                        Column {
+                        Column(modifier = Modifier.weight(1f)) {
                             Text(
                                 text = if (step == 1) "Anotador: ${currentTeam.name}" else "Asistencia: ${currentTeam.name}",
                                 fontWeight = FontWeight.Bold,
-                                fontSize = 14.sp
+                                fontSize = 14.sp,
+                                maxLines = 1,
+                                overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis
                             )
                             Text(
                                 text = if (step == 1) "Paso 1 de 2 • Toca el autor del gol" else "Paso 2 de 2 • Toca asistidor o 'Sin Asistencia'",
                                 fontSize = 10.sp,
-                                color = MaterialTheme.colorScheme.primary
+                                color = MaterialTheme.colorScheme.primary,
+                                maxLines = 1,
+                                overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis
                             )
                         }
                     }
-                    IconButton(onClick = onDismiss, modifier = Modifier.size(28.dp)) {
+                    IconButton(onClick = onDismiss, modifier = Modifier.size(48.dp)) {
                         Icon(Icons.Default.Close, contentDescription = "Cerrar")
                     }
                 }
@@ -1588,7 +1607,8 @@ fun TwoStepGoalIncidentDialog(
                                             text = player.name,
                                             fontWeight = FontWeight.Bold,
                                             fontSize = 12.sp,
-                                            maxLines = 1
+                                            maxLines = 1,
+                                            overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis
                                         )
                                         Text(
                                             text = "#${player.dorsal}${if (player.isCaptain) " (C)" else ""}",
