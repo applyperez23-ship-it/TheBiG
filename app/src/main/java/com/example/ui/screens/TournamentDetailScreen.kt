@@ -109,8 +109,15 @@ import kotlinx.coroutines.launch
 import android.content.Context
 import android.graphics.Bitmap
 import android.net.Uri
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.material.icons.filled.Chat
+import androidx.compose.material.icons.filled.ExpandLess
+import androidx.compose.material.icons.filled.ExpandMore
+import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.ui.draw.alpha
+import com.example.data.local.entity.TournamentPlayerPayment
+import com.example.domain.rules.TournamentFinancialSummary
 import com.example.ui.components.ExportSaveOrShareDialog
 import com.example.util.WhatsAppShareHelper
 
@@ -132,6 +139,7 @@ fun TournamentDetailScreen(
     var selectedSubTab by remember { mutableIntStateOf(0) }
     var enrolledTeams by remember { mutableStateOf<List<Team>>(emptyList()) }
     var crossRefs by remember { mutableStateOf<List<TournamentTeamCrossRef>>(emptyList()) }
+    var playerPayments by remember { mutableStateOf<List<TournamentPlayerPayment>>(emptyList()) }
     var matches by remember { mutableStateOf<List<Match>>(emptyList()) }
     var events by remember { mutableStateOf<List<MatchEvent>>(emptyList()) }
     var players by remember { mutableStateOf<List<Player>>(emptyList()) }
@@ -141,6 +149,8 @@ fun TournamentDetailScreen(
     var showCelebrationDialog by remember { mutableStateOf(false) }
     var selectedMatchForSquad by remember { mutableStateOf<Match?>(null) }
     var exportDialogData by remember { mutableStateOf<Triple<String, String, Any?>?>(null) }
+    var showPartidosShareChooser by remember { mutableStateOf(false) }
+    var showLeadersShareChooser by remember { mutableStateOf(false) }
     var pendingMatchesWarning by remember { mutableStateOf<List<Match>?>(null) }
     val scope = rememberCoroutineScope()
 
@@ -152,6 +162,9 @@ fun TournamentDetailScreen(
         app.repository.getCrossRefsForTournament(tournamentId).collect { crossRefs = it }
     }
     LaunchedEffect(tournamentId) {
+        app.repository.getPlayerPaymentsForTournament(tournamentId).collect { playerPayments = it }
+    }
+    LaunchedEffect(tournamentId) {
         app.repository.getMatchesForTournament(tournamentId).collect { matches = it }
     }
     LaunchedEffect(tournamentId) {
@@ -161,6 +174,8 @@ fun TournamentDetailScreen(
         val tIds = enrolledTeams.map { it.id }
         if (tIds.isNotEmpty()) {
             players = app.repository.getPlayersForTeamsOnce(tIds)
+        } else {
+            players = emptyList()
         }
     }
 
@@ -201,7 +216,6 @@ fun TournamentDetailScreen(
         }
     }
 
-
     val topScorers = remember(events, players, enrolledTeams) {
         StatsCalculator.getTopScorers(events, players, enrolledTeams)
     }
@@ -214,8 +228,8 @@ fun TournamentDetailScreen(
         StatsCalculator.getGoalkeeperRankings(matches, players, enrolledTeams, tournament.minMatchesForBestGk)
     }
 
-    val financialSummary = remember(tournament, crossRefs, events, players) {
-        PrizeCalculator.calculate(tournament, crossRefs, events, players)
+    val financialSummary = remember(tournament, crossRefs, events, players, playerPayments) {
+        PrizeCalculator.calculate(tournament, crossRefs, events, players, playerPayments)
     }
 
     Scaffold(
@@ -308,22 +322,31 @@ fun TournamentDetailScreen(
                 Tab(
                     selected = selectedSubTab == 0,
                     onClick = { selectedSubTab = 0 },
-                    text = { Text("Tablas", fontWeight = FontWeight.Bold) }
+                    text = { Text("Tablas", fontWeight = FontWeight.Bold, maxLines = 1) }
                 )
                 Tab(
                     selected = selectedSubTab == 1,
                     onClick = { selectedSubTab = 1 },
-                    text = { Text("Fixture", fontWeight = FontWeight.Bold) }
+                    text = { Text("Partidos", fontWeight = FontWeight.Bold, maxLines = 1) }
                 )
                 Tab(
                     selected = selectedSubTab == 2,
                     onClick = { selectedSubTab = 2 },
-                    text = { Text("Líderes", fontWeight = FontWeight.Bold) }
+                    text = { Text("Líderes", fontWeight = FontWeight.Bold, maxLines = 1) }
                 )
                 Tab(
                     selected = selectedSubTab == 3,
-                    onClick = { selectedSubTab = 3 },
-                    text = { Text("Finanzas", fontWeight = FontWeight.Bold) }
+                    enabled = tournament.financesEnabled,
+                    onClick = { if (tournament.financesEnabled) selectedSubTab = 3 },
+                    modifier = Modifier.alpha(if (tournament.financesEnabled) 1f else 0.38f),
+                    text = {
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(3.dp)) {
+                            if (!tournament.financesEnabled) {
+                                Icon(Icons.Default.Lock, contentDescription = "Finanzas desactivadas", modifier = Modifier.size(12.dp))
+                            }
+                            Text("Finanzas", fontWeight = FontWeight.Bold, maxLines = 1)
+                        }
+                    }
                 )
             }
 
@@ -335,9 +358,7 @@ fun TournamentDetailScreen(
                     0 -> StandingsTabContent(
                         tournament = tournament,
                         standings = standings,
-                        matches = matches,
                         enrolledTeams = enrolledTeams,
-                        onMatchClick = onMatchClick,
                         onExportTable = {
                             val bmp = GraphicCardGenerator.generateStandingsInstagramBitmap(tournament, standings, context)
                             exportDialogData = Triple("Tabla de Posiciones", "Tabla_${tournament.name}.png", bmp)
@@ -350,7 +371,6 @@ fun TournamentDetailScreen(
                         matches = matches,
                         enrolledTeams = enrolledTeams,
                         withdrawnTeamIds = withdrawnTeamIds,
-                        players = players,
                         onGenerate = {
                             if (enrolledTeams.size < 3) {
                                 android.widget.Toast.makeText(context, "Se requieren al menos 3 equipos inscritos para generar partidos", android.widget.Toast.LENGTH_LONG).show()
@@ -361,7 +381,8 @@ fun TournamentDetailScreen(
                                     tournamentId = tournamentId,
                                     tournamentType = tournament.tournamentType,
                                     teams = enrolledTeams,
-                                    homeAndAway = tournament.isHomeAwayEnabled,
+                                    homeAndAway = tournament.effectiveRegularTwoLegged,
+                                    regularTwoLegged = tournament.effectiveRegularTwoLegged,
                                     regularRounds = tournament.regularRounds,
                                     matchDurationMinutes = tournament.matchDurationMinutes
                                 )
@@ -381,7 +402,9 @@ fun TournamentDetailScreen(
                                         tournamentType = tournament.tournamentType,
                                         allMatches = matches,
                                         enrolledTeams = enrolledTeams,
-                                        homeAndAway = tournament.isHomeAwayEnabled,
+                                        homeAndAway = tournament.effectiveSemiFinalsTwoLegged,
+                                        repechajeTwoLegged = tournament.effectiveRepechajeTwoLegged,
+                                        semiFinalsTwoLegged = tournament.effectiveSemiFinalsTwoLegged,
                                         withdrawnTeamIds = withdrawnTeamIds
                                     )
                                     for (m in nextMatches) {
@@ -392,47 +415,40 @@ fun TournamentDetailScreen(
                         },
                         onMatchClick = onMatchClick,
                         onShowRoster = { match -> selectedMatchForSquad = match },
-                        onExportFixture = {
-                            val teamMap = enrolledTeams.associateBy { it.id }
-                            val bmp = GraphicCardGenerator.generateFixtureInstagramBitmap(tournament, matches, teamMap)
-                            exportDialogData = Triple("Fixture Oficial", "Fixture_${tournament.name}.png", bmp)
+                        onExportPartidos = {
+                            val hasKnockout = matches.any {
+                                it.roundName.contains("Semi", true) ||
+                                    it.roundName.contains("Final", true) ||
+                                    it.roundName.contains("Cuartos", true) ||
+                                    it.roundName.contains("Repechaje", true)
+                            }
+                            if (hasKnockout) {
+                                showPartidosShareChooser = true
+                            } else {
+                                val teamMap = enrolledTeams.associateBy { it.id }
+                                val bmp = GraphicCardGenerator.generateFixtureInstagramBitmap(tournament, matches, teamMap, context)
+                                exportDialogData = Triple("Partidos Oficiales", "Partidos_${tournament.name}.png", bmp)
+                            }
                         }
                     )
                     2 -> StatisticsTabContent(
-                        tournament = tournament,
                         topScorers = topScorers,
                         topAssisters = topAssisters,
                         goalkeepers = goalkeeperRankings,
-                        standings = standings,
-                        context = context,
-                        onExportScorers = {
-                            val bmp = GraphicCardGenerator.generateScorersInstagramBitmap(tournament, topScorers)
-                            exportDialogData = Triple("Tabla de Goleadores", "Goleadores_${tournament.name}.png", bmp)
-                        },
-                        onExportUnifiedLeaders = {
-                            val bmp = GraphicCardGenerator.generateUnifiedLeadersBitmap(
-                                tournament = tournament,
-                                scorers = topScorers,
-                                assisters = topAssisters,
-                                goalkeepers = goalkeeperRankings,
-                                standings = standings,
-                                context = context
-                            )
-                            exportDialogData = Triple("Líderes Unificados", "Lideres_${tournament.name}.png", bmp)
-                        }
+                        onShareClick = { showLeadersShareChooser = true }
                     )
                     3 -> IsolatedFinancesTabContent(
                         tournament = tournament,
+                        financialSummary = financialSummary,
                         enrolledTeams = enrolledTeams,
                         players = players,
                         crossRefs = crossRefs,
+                        playerPayments = playerPayments,
                         onToggleTeamFee = { teamId, current ->
                             viewModel.updateTeamFeeStatus(tournamentId, teamId, !current)
                         },
-                        onTogglePlayerFee = { playerId, current ->
-                            scope.launch {
-                                app.repository.updatePlayerFeeStatus(playerId, !current)
-                            }
+                        onTogglePlayerFee = { teamId, playerId, current ->
+                            viewModel.setPlayerTournamentPayment(tournamentId, teamId, playerId, !current)
                         },
                         onUpdatePrizes = { ch, ru, sc, asst, gk, mvp ->
                             viewModel.updateTournament(
@@ -537,6 +553,91 @@ fun TournamentDetailScreen(
         )
     }
 
+    if (showPartidosShareChooser) {
+        AlertDialog(
+            onDismissRequest = { showPartidosShareChooser = false },
+            title = { Text("Compartir Partidos", fontWeight = FontWeight.Bold) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("Elige la vista gráfica que deseas compartir o guardar:", fontSize = 13.sp)
+                    Button(
+                        onClick = {
+                            showPartidosShareChooser = false
+                            val teamMap = enrolledTeams.associateBy { it.id }
+                            val bmp = GraphicCardGenerator.generateFixtureInstagramBitmap(tournament, matches, teamMap, context)
+                            exportDialogData = Triple("Partidos Oficiales", "Partidos_${tournament.name}.png", bmp)
+                        },
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text("Agenda de Partidos")
+                    }
+                    OutlinedButton(
+                        onClick = {
+                            showPartidosShareChooser = false
+                            val bmp = GraphicCardGenerator.generateKnockoutTreeBitmap(
+                                tournamentName = tournament.name,
+                                matches = matches,
+                                teams = enrolledTeams,
+                                context = context
+                            )
+                            exportDialogData = Triple("Llaves de Eliminatorias", "Llaves_${tournament.name}.png", bmp)
+                        },
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text("Cuadro de Eliminatorias")
+                    }
+                }
+            },
+            confirmButton = {},
+            dismissButton = {
+                OutlinedButton(onClick = { showPartidosShareChooser = false }) { Text("Cancelar") }
+            }
+        )
+    }
+
+    if (showLeadersShareChooser) {
+        AlertDialog(
+            onDismissRequest = { showLeadersShareChooser = false },
+            title = { Text("Compartir Estadísticas", fontWeight = FontWeight.Bold) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("Selecciona la tarjeta gráfica a generar:", fontSize = 13.sp)
+                    Button(
+                        onClick = {
+                            showLeadersShareChooser = false
+                            val bmp = GraphicCardGenerator.generateUnifiedLeadersBitmap(
+                                tournament = tournament,
+                                scorers = topScorers,
+                                assisters = topAssisters,
+                                goalkeepers = goalkeeperRankings,
+                                standings = standings,
+                                context = context
+                            )
+                            exportDialogData = Triple("Líderes Unificados", "Lideres_${tournament.name}.png", bmp)
+                        },
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text("Resumen Unificado de Líderes")
+                    }
+                    OutlinedButton(
+                        onClick = {
+                            showLeadersShareChooser = false
+                            val bmp = GraphicCardGenerator.generateScorersInstagramBitmap(tournament, topScorers)
+                            exportDialogData = Triple("Tabla de Goleadores", "Goleadores_${tournament.name}.png", bmp)
+                        },
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text("Tabla de Goleadores")
+                    }
+                }
+            },
+            confirmButton = {},
+            dismissButton = {
+                OutlinedButton(onClick = { showLeadersShareChooser = false }) { Text("Cancelar") }
+            }
+        )
+    }
+
     pendingMatchesWarning?.let { pendingList ->
         AlertDialog(
             onDismissRequest = { pendingMatchesWarning = null },
@@ -565,9 +666,7 @@ fun TournamentDetailScreen(
 private fun StandingsTabContent(
     tournament: com.example.data.local.entity.Tournament,
     standings: List<TeamStanding>,
-    matches: List<Match>,
     enrolledTeams: List<Team>,
-    onMatchClick: (Long) -> Unit,
     onExportTable: () -> Unit,
     onOpenEnroll: () -> Unit,
     onCelebrateChampion: () -> Unit
@@ -796,14 +895,6 @@ private fun StandingsTabContent(
                 }
             }
         }
-
-        // Continuous Downward Flow into Knockout Tree
-        com.example.ui.components.VerticalKnockoutTreeFlow(
-            matches = matches,
-            teams = enrolledTeams,
-            tournamentName = tournament.name,
-            onMatchClick = onMatchClick
-        )
     }
 }
 
@@ -841,12 +932,11 @@ private fun FixtureTabContent(
     matches: List<Match>,
     enrolledTeams: List<Team>,
     withdrawnTeamIds: Set<Long>,
-    players: List<Player>,
     onGenerate: () -> Unit,
     onAdvancePhase: () -> Unit,
     onMatchClick: (Long) -> Unit,
     onShowRoster: (Match) -> Unit,
-    onExportFixture: () -> Unit
+    onExportPartidos: () -> Unit
 ) {
     val teamMap = remember(enrolledTeams) { enrolledTeams.associateBy { it.id } }
     val canAdvance = remember(tournament, matches) {
@@ -855,9 +945,10 @@ private fun FixtureTabContent(
     val byeTeamsByRound = remember(matches, enrolledTeams, withdrawnTeamIds) {
         TournamentScheduler.computeByeTeamsByRound(matches, enrolledTeams, withdrawnTeamIds)
     }
-    val groupedRounds = remember(matches) {
-        matches.groupBy { it.roundName }
-    }
+    val activeMatches = remember(matches) { matches.filter { it.status != "FINISHED" } }
+    val finishedMatches = remember(matches) { matches.filter { it.status == "FINISHED" } }
+    val groupedActiveRounds = remember(activeMatches) { activeMatches.groupBy { it.roundName } }
+    var showPlayedMatches by remember { mutableStateOf(false) }
 
     Column(
         modifier = Modifier
@@ -871,15 +962,15 @@ private fun FixtureTabContent(
             verticalAlignment = Alignment.CenterVertically
         ) {
             Button(
-                onClick = onExportFixture,
+                onClick = onExportPartidos,
                 shape = RoundedCornerShape(10.dp),
                 colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.primary),
                 enabled = matches.isNotEmpty(),
-                modifier = Modifier.weight(1f)
+                modifier = Modifier.weight(1f).testTag("share_partidos_button")
             ) {
                 Icon(Icons.Default.Share, contentDescription = null, modifier = Modifier.size(16.dp))
                 Spacer(modifier = Modifier.width(6.dp))
-                Text("Compartir Fixture", fontSize = 12.sp, maxLines = 1)
+                Text("Compartir Partidos", fontSize = 12.sp, maxLines = 1)
             }
 
             if (matches.isEmpty() && enrolledTeams.size >= 3) {
@@ -935,7 +1026,7 @@ private fun FixtureTabContent(
                 contentAlignment = Alignment.Center
             ) {
                 Text(
-                    text = if (enrolledTeams.size < 3) "Inscribe al menos 3 equipos para generar el fixture."
+                    text = if (enrolledTeams.size < 3) "Inscribe al menos 3 equipos para generar los partidos."
                     else "Presiona 'Generar Calendario' para calcular los partidos según el modo ${formatModeName(tournament.tournamentType)}.",
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -947,7 +1038,17 @@ private fun FixtureTabContent(
                 modifier = Modifier.fillMaxSize(),
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                groupedRounds.forEach { (roundName, roundMatches) ->
+                item(key = "knockout_tree_in_partidos") {
+                    com.example.ui.components.VerticalKnockoutTreeFlow(
+                        matches = matches,
+                        teams = enrolledTeams,
+                        tournamentName = tournament.name,
+                        onMatchClick = onMatchClick,
+                        showHeaderShare = false
+                    )
+                }
+
+                groupedActiveRounds.forEach { (roundName, roundMatches) ->
                     item(key = "header_$roundName") {
                         val byeTeams = byeTeamsByRound[roundName].orEmpty()
                         Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
@@ -982,103 +1083,56 @@ private fun FixtureTabContent(
                     }
 
                     items(roundMatches, key = { it.id }) { match ->
-                        val homeTeam = teamMap[match.homeTeamId]
-                        val awayTeam = teamMap[match.awayTeamId]
+                        MatchRowCardInTournament(
+                            match = match,
+                            homeTeam = teamMap[match.homeTeamId],
+                            awayTeam = teamMap[match.awayTeamId],
+                            onMatchClick = onMatchClick,
+                            onShowRoster = onShowRoster
+                        )
+                    }
+                }
+
+                if (finishedMatches.isNotEmpty()) {
+                    item(key = "finished_matches_toggle") {
                         Card(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .clickable { onMatchClick(match.id) },
+                                .padding(top = 4.dp)
+                                .clickable { showPlayedMatches = !showPlayedMatches },
                             shape = RoundedCornerShape(12.dp),
-                            colors = CardDefaults.cardColors(
-                                containerColor = if (match.status == "LIVE") MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.3f)
-                                else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f)
-                            )
+                            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f))
                         ) {
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .padding(12.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.SpaceBetween
+                                    .padding(horizontal = 14.dp, vertical = 12.dp),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
                             ) {
-                                Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
-                                    Row(verticalAlignment = Alignment.CenterVertically) {
-                                        Text(
-                                            text = match.roundName,
-                                            fontSize = 11.sp,
-                                            fontWeight = FontWeight.Bold,
-                                            color = MaterialTheme.colorScheme.primary,
-                                            maxLines = 1,
-                                            overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
-                                            modifier = Modifier.weight(1f, fill = false)
-                                        )
-                                        Spacer(modifier = Modifier.width(4.dp))
-                                        IconButton(
-                                            onClick = { onShowRoster(match) },
-                                            modifier = Modifier.size(48.dp)
-                                        ) {
-                                            Icon(
-                                                Icons.Default.FormatListNumbered,
-                                                contentDescription = "Alineación",
-                                                modifier = Modifier.size(18.dp),
-                                                tint = MaterialTheme.colorScheme.primary
-                                            )
-                                        }
-                                    }
-                                    Row(verticalAlignment = Alignment.CenterVertically) {
-                                        TeamCrestView(team = homeTeam, size = 24.dp)
-                                        Spacer(modifier = Modifier.width(6.dp))
-                                        Text(
-                                            text = homeTeam?.name ?: "Local",
-                                            fontWeight = FontWeight.Bold,
-                                            fontSize = 13.sp,
-                                            maxLines = 1,
-                                            overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis
-                                        )
-                                    }
-                                    Spacer(modifier = Modifier.height(4.dp))
-                                    Row(verticalAlignment = Alignment.CenterVertically) {
-                                        TeamCrestView(team = awayTeam, size = 24.dp)
-                                        Spacer(modifier = Modifier.width(6.dp))
-                                        Text(
-                                            text = awayTeam?.name ?: "Visitante",
-                                            fontWeight = FontWeight.Bold,
-                                            fontSize = 13.sp,
-                                            maxLines = 1,
-                                            overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis
-                                        )
-                                    }
-                                }
-
-                                Column(horizontalAlignment = Alignment.End) {
-                                    if (match.status == "FINISHED" || match.status == "LIVE") {
-                                        Text("${match.homeScore} - ${match.awayScore}", fontWeight = FontWeight.Black, fontSize = 18.sp)
-                                    } else {
-                                        Text("VS", fontWeight = FontWeight.Bold, fontSize = 14.sp, color = MaterialTheme.colorScheme.outline)
-                                    }
-                                    Surface(
-                                        shape = RoundedCornerShape(6.dp),
-                                        color = when (match.status) {
-                                            "LIVE" -> Color(0xFF10B981)
-                                            "FINISHED" -> MaterialTheme.colorScheme.outlineVariant
-                                            else -> MaterialTheme.colorScheme.primary.copy(alpha = 0.2f)
-                                        },
-                                        modifier = Modifier.padding(top = 4.dp)
-                                    ) {
-                                        Text(
-                                            text = when (match.status) {
-                                                "LIVE" -> "EN VIVO"
-                                                "FINISHED" -> "FINAL"
-                                                else -> "PROGRAMADO"
-                                            },
-                                            fontSize = 9.sp,
-                                            fontWeight = FontWeight.Bold,
-                                            color = if (match.status == "LIVE") Color.White else MaterialTheme.colorScheme.onSurface,
-                                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
-                                        )
-                                    }
-                                }
+                                Text(
+                                    text = "Partidos jugados (${finishedMatches.size})",
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 13.sp,
+                                    color = MaterialTheme.colorScheme.onSurface
+                                )
+                                Icon(
+                                    imageVector = if (showPlayedMatches) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
+                                    contentDescription = if (showPlayedMatches) "Ocultar partidos jugados" else "Mostrar partidos jugados"
+                                )
                             }
+                        }
+                    }
+
+                    if (showPlayedMatches) {
+                        items(finishedMatches, key = { "finished_${it.id}" }) { match ->
+                            MatchRowCardInTournament(
+                                match = match,
+                                homeTeam = teamMap[match.homeTeamId],
+                                awayTeam = teamMap[match.awayTeamId],
+                                onMatchClick = onMatchClick,
+                                onShowRoster = onShowRoster
+                            )
                         }
                     }
                 }
@@ -1088,15 +1142,117 @@ private fun FixtureTabContent(
 }
 
 @Composable
+private fun MatchRowCardInTournament(
+    match: Match,
+    homeTeam: Team?,
+    awayTeam: Team?,
+    onMatchClick: (Long) -> Unit,
+    onShowRoster: (Match) -> Unit
+) {
+    Card(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable { onMatchClick(match.id) },
+        shape = RoundedCornerShape(12.dp),
+        colors = CardDefaults.cardColors(
+            containerColor = if (match.status == "LIVE") MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.3f)
+            else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f)
+        )
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        text = match.roundName,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.primary,
+                        maxLines = 1,
+                        overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false)
+                    )
+                    Spacer(modifier = Modifier.width(4.dp))
+                    IconButton(
+                        onClick = { onShowRoster(match) },
+                        modifier = Modifier.size(48.dp)
+                    ) {
+                        Icon(
+                            Icons.Default.FormatListNumbered,
+                            contentDescription = "Alineación",
+                            modifier = Modifier.size(18.dp),
+                            tint = MaterialTheme.colorScheme.primary
+                        )
+                    }
+                }
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    TeamCrestView(team = homeTeam, size = 24.dp)
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text(
+                        text = homeTeam?.name ?: "Local",
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 13.sp,
+                        maxLines = 1,
+                        overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis
+                    )
+                }
+                Spacer(modifier = Modifier.height(4.dp))
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    TeamCrestView(team = awayTeam, size = 24.dp)
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text(
+                        text = awayTeam?.name ?: "Visitante",
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 13.sp,
+                        maxLines = 1,
+                        overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis
+                    )
+                }
+            }
+
+            Column(horizontalAlignment = Alignment.End) {
+                if (match.status == "FINISHED" || match.status == "LIVE") {
+                    Text("${match.homeScore} - ${match.awayScore}", fontWeight = FontWeight.Black, fontSize = 18.sp)
+                } else {
+                    Text("VS", fontWeight = FontWeight.Bold, fontSize = 14.sp, color = MaterialTheme.colorScheme.outline)
+                }
+                Surface(
+                    shape = RoundedCornerShape(6.dp),
+                    color = when (match.status) {
+                        "LIVE" -> Color(0xFF10B981)
+                        "FINISHED" -> MaterialTheme.colorScheme.outlineVariant
+                        else -> MaterialTheme.colorScheme.primary.copy(alpha = 0.2f)
+                    },
+                    modifier = Modifier.padding(top = 4.dp)
+                ) {
+                    Text(
+                        text = when (match.status) {
+                            "LIVE" -> "EN VIVO"
+                            "FINISHED" -> "FINAL"
+                            else -> "PROGRAMADO"
+                        },
+                        fontSize = 9.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = if (match.status == "LIVE") Color.White else MaterialTheme.colorScheme.onSurface,
+                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
 private fun StatisticsTabContent(
-    tournament: com.example.data.local.entity.Tournament,
     topScorers: List<com.example.domain.rules.ScorerStat>,
     topAssisters: List<com.example.domain.rules.AssisterStat>,
     goalkeepers: List<com.example.domain.rules.GoalkeeperStat>,
-    standings: List<TeamStanding>,
-    context: android.content.Context,
-    onExportScorers: () -> Unit,
-    onExportUnifiedLeaders: () -> Unit
+    onShareClick: () -> Unit
 ) {
     Column(
         modifier = Modifier
@@ -1105,31 +1261,21 @@ private fun StatisticsTabContent(
             .padding(14.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
-        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
             Text("Líderes y Distinciones", fontWeight = FontWeight.Bold, fontSize = 17.sp)
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            Button(
+                onClick = onShareClick,
+                shape = RoundedCornerShape(10.dp),
+                colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFF59E0B)),
+                modifier = Modifier.testTag("share_leaders_button")
             ) {
-                Button(
-                    onClick = onExportUnifiedLeaders,
-                    shape = RoundedCornerShape(10.dp),
-                    colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFF59E0B)),
-                    modifier = Modifier.weight(1f)
-                ) {
-                    Icon(Icons.Default.Share, contentDescription = null, modifier = Modifier.size(16.dp), tint = Color.Black)
-                    Spacer(modifier = Modifier.width(6.dp))
-                    Text("Compartir Líderes", fontSize = 12.sp, fontWeight = FontWeight.Black, color = Color.Black, maxLines = 1)
-                }
-                OutlinedButton(
-                    onClick = onExportScorers,
-                    shape = RoundedCornerShape(10.dp),
-                    modifier = Modifier.weight(1f)
-                ) {
-                    Icon(Icons.Default.SportsSoccer, contentDescription = null, modifier = Modifier.size(16.dp))
-                    Spacer(modifier = Modifier.width(6.dp))
-                    Text("Goleadores", fontSize = 12.sp, maxLines = 1)
-                }
+                Icon(Icons.Default.Share, contentDescription = null, modifier = Modifier.size(16.dp), tint = Color.Black)
+                Spacer(modifier = Modifier.width(6.dp))
+                Text("Compartir", fontSize = 12.sp, fontWeight = FontWeight.Black, color = Color.Black, maxLines = 1)
             }
         }
 
@@ -1155,13 +1301,30 @@ private fun StatisticsTabContent(
                             horizontalArrangement = Arrangement.SpaceBetween,
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Text(
-                                text = "${index + 1}. ${s.player.name} (${s.team.shortName})",
-                                fontSize = 12.sp,
-                                maxLines = 1,
-                                overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
                                 modifier = Modifier.weight(1f).padding(end = 8.dp)
-                            )
+                            ) {
+                                Text("${index + 1}.", fontWeight = FontWeight.Bold, fontSize = 12.sp, modifier = Modifier.width(20.dp))
+                                TeamCrestView(team = s.team, size = 22.dp)
+                                Spacer(modifier = Modifier.width(8.dp))
+                                Column {
+                                    Text(
+                                        text = s.player.name,
+                                        fontWeight = FontWeight.Bold,
+                                        fontSize = 13.sp,
+                                        maxLines = 1,
+                                        overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis
+                                    )
+                                    Text(
+                                        text = s.team.name,
+                                        fontSize = 10.sp,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        maxLines = 1,
+                                        overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis
+                                    )
+                                }
+                            }
                             Text("${s.goals} goles", fontWeight = FontWeight.Bold, fontSize = 12.sp, color = MaterialTheme.colorScheme.primary, maxLines = 1, softWrap = false)
                         }
                     }
@@ -1191,13 +1354,30 @@ private fun StatisticsTabContent(
                             horizontalArrangement = Arrangement.SpaceBetween,
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Text(
-                                text = "${index + 1}. ${a.player.name} (${a.team.shortName})",
-                                fontSize = 12.sp,
-                                maxLines = 1,
-                                overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
                                 modifier = Modifier.weight(1f).padding(end = 8.dp)
-                            )
+                            ) {
+                                Text("${index + 1}.", fontWeight = FontWeight.Bold, fontSize = 12.sp, modifier = Modifier.width(20.dp))
+                                TeamCrestView(team = a.team, size = 22.dp)
+                                Spacer(modifier = Modifier.width(8.dp))
+                                Column {
+                                    Text(
+                                        text = a.player.name,
+                                        fontWeight = FontWeight.Bold,
+                                        fontSize = 13.sp,
+                                        maxLines = 1,
+                                        overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis
+                                    )
+                                    Text(
+                                        text = a.team.name,
+                                        fontSize = 10.sp,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        maxLines = 1,
+                                        overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis
+                                    )
+                                }
+                            }
                             Text("${a.assists} asistencias", fontWeight = FontWeight.Bold, fontSize = 12.sp, color = MaterialTheme.colorScheme.secondary, maxLines = 1, softWrap = false)
                         }
                     }
@@ -1227,13 +1407,30 @@ private fun StatisticsTabContent(
                             horizontalArrangement = Arrangement.SpaceBetween,
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Text(
-                                text = "${index + 1}. ${gk.player.name} (${gk.team.shortName})",
-                                fontSize = 12.sp,
-                                maxLines = 1,
-                                overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
                                 modifier = Modifier.weight(1f).padding(end = 8.dp)
-                            )
+                            ) {
+                                Text("${index + 1}.", fontWeight = FontWeight.Bold, fontSize = 12.sp, modifier = Modifier.width(20.dp))
+                                TeamCrestView(team = gk.team, size = 22.dp)
+                                Spacer(modifier = Modifier.width(8.dp))
+                                Column {
+                                    Text(
+                                        text = gk.player.name,
+                                        fontWeight = FontWeight.Bold,
+                                        fontSize = 13.sp,
+                                        maxLines = 1,
+                                        overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis
+                                    )
+                                    Text(
+                                        text = gk.team.name,
+                                        fontSize = 10.sp,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        maxLines = 1,
+                                        overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis
+                                    )
+                                }
+                            }
                             Text("${gk.goalsConceded} goles (${gk.matchesPlayed} PJ)", fontWeight = FontWeight.Bold, fontSize = 12.sp, color = Color(0xFF10B981), maxLines = 1, softWrap = false)
                         }
                     }
@@ -1244,59 +1441,71 @@ private fun StatisticsTabContent(
 }
 
 /**
- * Isolated Finances Tab with auto-balancing 100% prizes, card fines, and instant reaction player fee checklist.
+ * Isolated Finances Tab with tournament-only payment isolation, disabled state handling, and 0%-coherent pool summary.
  */
 @Composable
 private fun IsolatedFinancesTabContent(
     tournament: com.example.data.local.entity.Tournament,
+    financialSummary: TournamentFinancialSummary,
     enrolledTeams: List<Team>,
     players: List<Player>,
     crossRefs: List<TournamentTeamCrossRef>,
+    playerPayments: List<TournamentPlayerPayment>,
     onToggleTeamFee: (teamId: Long, current: Boolean) -> Unit,
-    onTogglePlayerFee: (playerId: Long, current: Boolean) -> Unit,
+    onTogglePlayerFee: (teamId: Long, playerId: Long, current: Boolean) -> Unit,
     onUpdatePrizes: (champion: Double, runnerUp: Double, scorer: Double, assister: Double, bestGk: Double, mvp: Double) -> Unit,
     onUpdateCardFines: (yellow: Double, red: Double, mvpPool: Boolean) -> Unit
 ) {
-    val totalTeams = enrolledTeams.size
-    val totalCollectible = if (tournament.financialModel == "BY_PLAYER") {
-        enrolledTeams.sumOf { t ->
-            val count = players.count { it.teamId == t.id }.coerceAtLeast(tournament.playersPerTeam.coerceAtLeast(1))
-            count * tournament.entryFee
-        }
-    } else {
-        (if (tournament.totalTeamFee > 0) tournament.totalTeamFee else tournament.entryFee) * totalTeams
-    }
-
-    // Local instant checkbox reaction map for player fees
-    val localFeeMap = remember { mutableStateMapOf<Long, Boolean>() }
-    LaunchedEffect(players) {
-        players.forEach { p ->
-            localFeeMap[p.id] = p.feePaid
-        }
-    }
-
-    val collectedAmount = if (tournament.financialModel == "BY_PLAYER") {
-        players.count { localFeeMap[it.id] ?: it.feePaid } * tournament.entryFee
-    } else {
-        val teamFee = if (tournament.totalTeamFee > 0) tournament.totalTeamFee else tournament.entryFee
-        enrolledTeams.sumOf { t ->
-            val teamPaid = crossRefs.firstOrNull { it.teamId == t.id }?.feePaid == true
-            if (teamPaid) {
-                teamFee
-            } else {
-                val tPlayers = players.filter { it.teamId == t.id }
-                if (tPlayers.isNotEmpty()) {
-                    val paidCount = tPlayers.count { localFeeMap[it.id] ?: it.feePaid }
-                    (paidCount.toDouble() / tPlayers.size.toDouble()) * teamFee
-                } else 0.0
+    if (!tournament.financesEnabled) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(24.dp),
+            contentAlignment = Alignment.Center
+        ) {
+            Card(
+                shape = RoundedCornerShape(18.dp),
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f))
+            ) {
+                Column(
+                    modifier = Modifier.padding(24.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Lock,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.outline,
+                        modifier = Modifier.size(36.dp)
+                    )
+                    Text(
+                        text = "Control Financiero Desactivado",
+                        fontWeight = FontWeight.Black,
+                        fontSize = 16.sp,
+                        textAlign = TextAlign.Center
+                    )
+                    Text(
+                        text = "Este torneo se configuró sin gestión de cuotas ni premios económicos.",
+                        fontSize = 12.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        textAlign = TextAlign.Center
+                    )
+                }
             }
         }
-    }.coerceIn(0.0, totalCollectible.coerceAtLeast(0.0))
+        return
+    }
 
-    val missingAmount = (totalCollectible - collectedAmount).coerceAtLeast(0.0)
+    val totalCollectible = financialSummary.estimatedRevenue
+    val collectedAmount = financialSummary.actualRevenue
+    val missingAmount = financialSummary.pendingRevenue
     val collectionProgress = if (totalCollectible > 0.0) {
         (collectedAmount / totalCollectible).toFloat().coerceIn(0f, 1f)
     } else 0f
+
+    val paymentMap = remember(playerPayments) {
+        playerPayments.associate { it.playerId to it.feePaid }
+    }
 
     var prizeDistributionMode by remember { mutableStateOf("FIXED") } // FIXED vs PERCENTAGE
 
@@ -1694,14 +1903,12 @@ private fun IsolatedFinancesTabContent(
                             Text("Sin jugadores en la plantilla", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         } else {
                             teamPlayers.forEach { p ->
-                                val isPaid = localFeeMap[p.id] ?: p.feePaid
+                                val isPaid = paymentMap[p.id] == true
                                 Row(
                                     modifier = Modifier
                                         .fillMaxWidth()
                                         .clickable {
-                                            val nextStatus = !isPaid
-                                            localFeeMap[p.id] = nextStatus
-                                            onTogglePlayerFee(p.id, isPaid)
+                                            onTogglePlayerFee(team.id, p.id, isPaid)
                                         }
                                         .padding(vertical = 2.dp),
                                     horizontalArrangement = Arrangement.SpaceBetween,
@@ -1717,9 +1924,8 @@ private fun IsolatedFinancesTabContent(
                                         )
                                         Checkbox(
                                             checked = isPaid,
-                                            onCheckedChange = { checked ->
-                                                localFeeMap[p.id] = checked
-                                                onTogglePlayerFee(p.id, isPaid)
+                                            onCheckedChange = { _ ->
+                                                onTogglePlayerFee(team.id, p.id, isPaid)
                                             }
                                         )
                                     }

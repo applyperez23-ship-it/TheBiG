@@ -23,12 +23,14 @@ data class Tournament(
     val edition: String = "1",
     val entryFee: Double = 0.0,
     val playersPerTeam: Int = 7,
+    val playersOnField: Int = 7,
     val matchDurationMinutes: Int = 20,
     val status: String = "PLANNING", // PLANNING, IN_PROGRESS, FINISHED
     val tournamentType: String = TournamentModes.LEAGUE,
     val awardTiming: String = AwardTimingModes.END_OF_LEAGUE,
     val championTeamId: Long? = null,
     val runnerUpTeamId: Long? = null,
+    val financesEnabled: Boolean = true,
     val prizeChampionEnabled: Boolean = true,
     val prizeChampionAmount: Double = 0.0,
     val prizeRunnerUpEnabled: Boolean = true,
@@ -49,12 +51,36 @@ data class Tournament(
     val financialModel: String = "BY_TEAM", // BY_TEAM or BY_PLAYER
     val whatsappGroupUrl: String? = null,
     val isHomeAwayEnabled: Boolean = false,
+    val regularTwoLegged: Boolean = false,
+    val repechajeTwoLegged: Boolean = false,
+    val semiFinalsTwoLegged: Boolean = false,
     val regularRounds: Int = 3,
     val createdAt: Long = System.currentTimeMillis()
 ) {
     val feePerPlayer: Double
-        get() = if (financialModel == "BY_PLAYER") entryFee else (if (playersPerTeam > 0) entryFee / playersPerTeam else 0.0)
+        get() = if (!financesEnabled) {
+            0.0
+        } else if (financialModel == "BY_PLAYER") {
+            entryFee
+        } else {
+            if (playersPerTeam > 0) entryFee / playersPerTeam else 0.0
+        }
 
     val totalTeamFee: Double
-        get() = if (financialModel == "BY_PLAYER") entryFee * playersPerTeam else entryFee
+        get() = if (!financesEnabled) {
+            0.0
+        } else if (financialModel == "BY_PLAYER") {
+            entryFee * playersPerTeam
+        } else {
+            entryFee
+        }
+
+    val effectiveRegularTwoLegged: Boolean
+        get() = regularTwoLegged || isHomeAwayEnabled
+
+    val effectiveRepechajeTwoLegged: Boolean
+        get() = repechajeTwoLegged
+
+    val effectiveSemiFinalsTwoLegged: Boolean
+        get() = semiFinalsTwoLegged || isHomeAwayEnabled
 }

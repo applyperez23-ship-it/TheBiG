@@ -211,16 +211,18 @@ fun TournamentsScreen(
             availableTeams = allTeams,
             existingTournamentNames = tournaments.map { it.name },
             onDismiss = { showCreateDialog = false },
-            onConfirm = { name, edition, type, durationMin, fee, playersCount, selectedTeamIds, ch, ru, sc, gk, homeAndAway, financialModel, awardTiming, assisterPrize, mvpPrize, regularRounds, whatsappGroupUrl ->
+            onConfirm = { name, edition, type, durationMin, fee, playersTotal, playersField, selectedTeamIds, financesEnabled, ch, ru, sc, gk, regularTwoLeg, repTwoLeg, semiTwoLeg, financialModel, awardTiming, assisterPrize, mvpPrize, regularRounds, whatsappGroupUrl ->
                 scope.launch {
                     val id = viewModel.createTournament(
                         name = name,
                         edition = edition,
                         entryFee = fee,
-                        playersPerTeam = playersCount,
+                        playersPerTeam = playersTotal,
+                        playersOnField = playersField,
                         matchDurationMinutes = durationMin,
                         tournamentType = type,
                         awardTiming = awardTiming,
+                        financesEnabled = financesEnabled,
                         prizeChampion = ch,
                         prizeRunnerUp = ru,
                         prizeScorer = sc,
@@ -232,7 +234,10 @@ fun TournamentsScreen(
                         minMatchesGk = 2,
                         financialModel = financialModel,
                         whatsappGroupUrl = whatsappGroupUrl,
-                        isHomeAwayEnabled = homeAndAway,
+                        isHomeAwayEnabled = regularTwoLeg,
+                        regularTwoLegged = regularTwoLeg,
+                        repechajeTwoLegged = repTwoLeg,
+                        semiFinalsTwoLegged = semiTwoLeg,
                         regularRounds = regularRounds
                     )
                     for (tId in selectedTeamIds) {
@@ -244,7 +249,8 @@ fun TournamentsScreen(
                             tournamentId = id,
                             tournamentType = type,
                             teams = enrolled,
-                            homeAndAway = homeAndAway,
+                            homeAndAway = regularTwoLeg,
+                            regularTwoLegged = regularTwoLeg,
                             regularRounds = regularRounds,
                             matchDurationMinutes = durationMin
                         )
@@ -347,7 +353,7 @@ private fun TournamentCard(
                     )
                     Spacer(modifier = Modifier.height(2.dp))
                     Text(
-                        text = "Edición ${tournament.edition} • ${formatModeName(tournament.tournamentType)} • F${tournament.playersPerTeam}",
+                        text = "Edición ${tournament.edition} • ${formatModeName(tournament.tournamentType)} • F${tournament.playersOnField}",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         maxLines = 1,
@@ -509,9 +515,9 @@ private fun TournamentCard(
                         overflow = TextOverflow.Ellipsis
                     )
 
-                    if (tournament.entryFee > 0) {
+                    if (tournament.financesEnabled && tournament.entryFee > 0) {
                         Text(
-                            text = "$${tournament.entryFee.toInt()}/eq • $${tournament.feePerPlayer.toInt()}/jug",
+                            text = "$${tournament.entryFee.toInt()}/${if (tournament.financialModel == "BY_PLAYER") "jug" else "eq"} • $${tournament.feePerPlayer.toInt()}/jug",
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.primary,
                             fontWeight = FontWeight.Bold,

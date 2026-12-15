@@ -42,6 +42,7 @@ import androidx.compose.material.icons.filled.SystemUpdate
 import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material.icons.filled.Warning
+import androidx.compose.material.icons.filled.Wifi
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -86,9 +87,14 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.TheBiGApp
+import com.example.ui.components.ExportSaveOrShareDialog
+import com.example.ui.components.QrMultiBackupShareDialog
 import com.example.ui.components.TheBiGLogoVector
+import com.example.ui.components.WifiReceiveBackupDialog
+import com.example.ui.components.WifiSendBackupDialog
 import com.example.ui.viewmodel.SettingsViewModel
 import com.example.ui.viewmodel.UserFeedbackReport
+import com.example.util.LocalWifiTransferManager
 import com.example.util.TheBiGBackupHelper
 import com.example.util.WhatsAppShareHelper
 import kotlinx.coroutines.launch
@@ -119,9 +125,8 @@ fun SettingsScreen(
     // Dialogs
     var showSupportOptionDialog by remember { mutableStateOf(false) }
     var showInternalReportDialog by remember { mutableStateOf(false) }
-    var showExportDialog by remember { mutableStateOf(false) }
+    var exportTbFileUri by remember { mutableStateOf<Uri?>(null) }
     var showImportDialog by remember { mutableStateOf(false) }
-    var exportedTbText by remember { mutableStateOf("") }
     var importTbText by remember { mutableStateOf("") }
     var showConflictDialog by remember { mutableStateOf(false) }
     var conflictingNames by remember { mutableStateOf<List<String>>(emptyList()) }
@@ -131,31 +136,26 @@ fun SettingsScreen(
     var isCheckingUpdates by remember { mutableStateOf(false) }
     var showQrShareDialog by remember { mutableStateOf(false) }
     var showCameraQrScanner by remember { mutableStateOf(false) }
+    var showWifiSendDialog by remember { mutableStateOf(false) }
+    var showWifiReceiveDialog by remember { mutableStateOf(false) }
 
-    val qrImagePickerLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.PickVisualMedia()
-    ) { uri ->
-        if (uri != null) {
-            scope.launch {
-                try {
-                    val decoded = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
-                        val bitmap = com.example.util.ImageEnhancer.decodeSampledBitmapWithExif(context, uri, 1280)
-                        bitmap?.let { TheBiGBackupHelper.decodeQrFromBitmap(it) }
-                    }
-                    if (!decoded.isNullOrBlank()) {
-                        if (decoded.startsWith("{") || decoded.startsWith("UEsD")) {
-                            importTbText = decoded
-                            showImportDialog = true
-                            Toast.makeText(context, "Paquete .tb detectado desde el QR", Toast.LENGTH_SHORT).show()
-                        } else {
-                            Toast.makeText(context, "Contenido QR: $decoded", Toast.LENGTH_LONG).show()
-                        }
-                    } else {
-                        Toast.makeText(context, "No se detectó un código QR válido en la imagen seleccionada", Toast.LENGTH_SHORT).show()
-                    }
-                } catch (e: Exception) {
-                    Toast.makeText(context, "Error al decodificar la imagen QR", Toast.LENGTH_SHORT).show()
-                }
+    fun handleIncomingTbPayload(rawPayload: String) {
+        scope.launch {
+            val normalized = TheBiGBackupHelper.decompressQrPayload(rawPayload) ?: rawPayload
+            val conflicts = TheBiGBackupHelper.checkConflicts(TheBiGApp.instance.repository, normalized)
+            if (conflicts.hasConflict) {
+                importTbText = normalized
+                conflictingNames = conflicts.duplicateTeamNames + conflicts.duplicateTournamentNames
+                showConflictDialog = true
+            } else {
+                val success = TheBiGBackupHelper.importTbFileContent(
+                    context,
+                    TheBiGApp.instance.repository,
+                    normalized,
+                    com.example.util.ConflictResolution.OVERWRITE
+                )
+                val msg = if (success) "Restauración completada con éxito" else "Error al importar los datos"
+                Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
             }
         }
     }
@@ -575,7 +575,7 @@ fun SettingsScreen(
                                 scope.launch {
                                     val uri = TheBiGBackupHelper.exportFullDatabaseTbFile(context, TheBiGApp.instance.repository)
                                     if (uri != null) {
-                                        TheBiGBackupHelper.shareTbFile(context, uri, "Completo")
+                                        exportTbFileUri = uri
                                     } else {
                                         Toast.makeText(context, "Error al generar archivo .tb", Toast.LENGTH_SHORT).show()
                                     }
@@ -598,21 +598,7 @@ fun SettingsScreen(
                                         TheBiGBackupHelper.readTbContentFromUri(context, fileUri)
                                     }
                                     if (content.isNotBlank()) {
-                                        val conflicts = TheBiGBackupHelper.checkConflicts(TheBiGApp.instance.repository, content)
-                                        if (conflicts.hasConflict) {
-                                            importTbText = content
-                                            conflictingNames = conflicts.duplicateTeamNames + conflicts.duplicateTournamentNames
-                                            showConflictDialog = true
-                                        } else {
-                                            val success = TheBiGBackupHelper.importTbFileContent(
-                                                context,
-                                                TheBiGApp.instance.repository,
-                                                content,
-                                                com.example.util.ConflictResolution.OVERWRITE
-                                            )
-                                            val msg = if (success) "Restauración .tb completada con éxito" else "Error al importar el paquete .tb"
-                                            Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
-                                        }
+                                        handleIncomingTbPayload(content)
                                     } else {
                                         Toast.makeText(context, "No se pudo leer el archivo .tb seleccionado", Toast.LENGTH_SHORT).show()
                                     }
@@ -658,6 +644,32 @@ fun SettingsScreen(
                             Icon(Icons.Default.QrCode, contentDescription = null, modifier = Modifier.size(16.dp))
                             Spacer(modifier = Modifier.width(6.dp))
                             Text("Escanear QR", fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                        }
+                    }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Button(
+                            onClick = { showWifiSendDialog = true },
+                            modifier = Modifier.weight(1f).testTag("wifi_send_button"),
+                            colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF0EA5E9)),
+                            shape = RoundedCornerShape(12.dp)
+                        ) {
+                            Icon(Icons.Default.Wifi, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text("Enviar Wi-Fi", fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                        }
+
+                        OutlinedButton(
+                            onClick = { showWifiReceiveDialog = true },
+                            modifier = Modifier.weight(1f).testTag("wifi_receive_button"),
+                            shape = RoundedCornerShape(12.dp)
+                        ) {
+                            Icon(Icons.Default.Wifi, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text("Recibir Wi-Fi", fontSize = 12.sp, fontWeight = FontWeight.Bold)
                         }
                     }
 
@@ -1115,81 +1127,34 @@ fun SettingsScreen(
         )
     }
 
-    // QR Spectator Dialog with Network Verification and Offline Guide
+    exportTbFileUri?.let { tbUri ->
+        ExportSaveOrShareDialog(
+            title = "Respaldo Completo (.tb)",
+            fileName = "TheBiG_Full_Backup.tb",
+            fileUri = tbUri,
+            onDismiss = { exportTbFileUri = null }
+        )
+    }
+
     if (showQrShareDialog) {
-        val isNetworkOk = remember { TheBiGBackupHelper.isNetworkAvailable(context) }
-        val qrBitmap = remember {
-            try {
-                TheBiGBackupHelper.generateQrBitmap("thebig://spectator/torneo", 400)
-            } catch (e: Exception) {
-                null
-            }
-        }
+        QrMultiBackupShareDialog(
+            onDismiss = { showQrShareDialog = false }
+        )
+    }
 
-        AlertDialog(
-            onDismissRequest = { showQrShareDialog = false },
-            title = {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Icon(Icons.Default.QrCode, contentDescription = null, tint = MaterialTheme.colorScheme.secondary)
-                    Spacer(modifier = Modifier.width(8.dp))
-                    Text("Modo Espectador en Vivo (QR)")
-                }
-            },
-            text = {
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .verticalScroll(rememberScrollState()),
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
-                    if (!isNetworkOk) {
-                        Card(
-                            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.5f)),
-                            shape = RoundedCornerShape(10.dp)
-                        ) {
-                            Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                                Row(verticalAlignment = Alignment.CenterVertically) {
-                                    Icon(Icons.Default.Warning, contentDescription = null, tint = MaterialTheme.colorScheme.error, modifier = Modifier.size(18.dp))
-                                    Spacer(modifier = Modifier.width(6.dp))
-                                    Text("Sin conexión a internet / Wi-Fi", fontWeight = FontWeight.Bold, fontSize = 12.sp, color = MaterialTheme.colorScheme.error)
-                                }
-                                Text(
-                                    text = "• Conecta ambos teléfonos a la misma red Wi-Fi o activa 'Zona Wi-Fi Portátil' (Hotspot) en este móvil.\n• Alternativa: Exporta el torneo en archivo .tb y compártelo por WhatsApp o Bluetooth sin internet.",
-                                    fontSize = 11.sp,
-                                    color = MaterialTheme.colorScheme.onErrorContainer
-                                )
-                            }
-                        }
-                    }
+    if (showWifiSendDialog) {
+        WifiSendBackupDialog(
+            onDismiss = { showWifiSendDialog = false }
+        )
+    }
 
-                    Text(
-                        text = "Escanea este código QR desde otro teléfono con TheBiG para abrir el visor en tiempo real:",
-                        fontSize = 12.sp,
-                        textAlign = TextAlign.Center
-                    )
-
-                    qrBitmap?.let { bmp ->
-                        Box(
-                            modifier = Modifier
-                                .size(200.dp)
-                                .background(Color.White, RoundedCornerShape(12.dp))
-                                .padding(8.dp),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Image(
-                                bitmap = bmp.asImageBitmap(),
-                                contentDescription = "Código QR Espectador",
-                                modifier = Modifier.fillMaxSize()
-                            )
-                        }
-                    }
-                }
-            },
-            confirmButton = {
-                Button(onClick = { showQrShareDialog = false }) {
-                    Text("Cerrar")
-                }
+    if (showWifiReceiveDialog) {
+        WifiReceiveBackupDialog(
+            onDismiss = { showWifiReceiveDialog = false },
+            onOpenQrScanner = { showCameraQrScanner = true },
+            onPayloadReceived = { payload ->
+                showWifiReceiveDialog = false
+                handleIncomingTbPayload(payload)
             }
         )
     }
@@ -1199,10 +1164,25 @@ fun SettingsScreen(
             onDismissRequest = { showCameraQrScanner = false },
             onQrScanned = { scannedCode ->
                 showCameraQrScanner = false
-                if (scannedCode.startsWith("{") || scannedCode.startsWith("UEsD")) {
-                    importTbText = scannedCode
-                    showImportDialog = true
-                    Toast.makeText(context, "Paquete .tb detectado desde el QR", Toast.LENGTH_SHORT).show()
+                val wifiPair = LocalWifiTransferManager.parseWifiQrPayload(scannedCode)
+                if (wifiPair != null) {
+                    val (host, port) = wifiPair
+                    Toast.makeText(context, "Conectando vía Wi-Fi a $host:$port...", Toast.LENGTH_SHORT).show()
+                    scope.launch {
+                        val mgr = LocalWifiTransferManager(context)
+                        val payload = mgr.receiveFromPeer(host, port)
+                        mgr.release()
+                        if (!payload.isNullOrBlank()) {
+                            handleIncomingTbPayload(payload)
+                        } else {
+                            Toast.makeText(context, "No se pudo conectar por Wi-Fi a $host:$port", Toast.LENGTH_LONG).show()
+                        }
+                    }
+                } else if (scannedCode.trim().startsWith("{") ||
+                    scannedCode.trim().startsWith("UEsD") ||
+                    scannedCode.trim().startsWith("TBGZ:")
+                ) {
+                    handleIncomingTbPayload(scannedCode)
                 } else {
                     Toast.makeText(context, "Contenido QR: $scannedCode", Toast.LENGTH_LONG).show()
                 }
@@ -1394,6 +1374,37 @@ fun DeveloperPanelSection(
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     val sharedPrefs = remember { context.getSharedPreferences("thebig_prefs", Context.MODE_PRIVATE) }
+                    var unlockFinishedMatches by remember {
+                        mutableStateOf(sharedPrefs.getBoolean("dev_unlock_finished_matches", false))
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "Desbloquear edición de partidos finalizados",
+                                fontSize = 11.sp,
+                                color = Color.White,
+                                fontWeight = FontWeight.Bold
+                            )
+                            Text(
+                                text = "Permite reabrir actas cerradas y corregir incidencias pasadas.",
+                                fontSize = 10.sp,
+                                color = Color(0xFF94A3B8)
+                            )
+                        }
+                        Switch(
+                            checked = unlockFinishedMatches,
+                            onCheckedChange = { enabled ->
+                                unlockFinishedMatches = enabled
+                                sharedPrefs.edit().putBoolean("dev_unlock_finished_matches", enabled).apply()
+                            },
+                            modifier = Modifier.testTag("dev_unlock_finished_switch")
+                        )
+                    }
+
                     var whatsappUrl by remember {
                         mutableStateOf(sharedPrefs.getString("whatsapp_group_url", "https://chat.whatsapp.com/TheBiGOficial") ?: "https://chat.whatsapp.com/TheBiGOficial")
                     }
@@ -1706,7 +1717,7 @@ fun DeveloperPanelSection(
             Memoria JVM: ${totalMemMb - freeMemMb}MB / ${maxMemMb}MB Max
             
             BASE DE DATOS ROOM:
-            Versión del Esquema: 9
+            Versión del Esquema: 10
             Tamaño Archivo: ${dbSizeKb} KB
             Torneos Registrados: $tournamentCount
             Clubes Registrados: $teamCount

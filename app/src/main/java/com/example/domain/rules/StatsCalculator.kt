@@ -4,6 +4,7 @@ import com.example.data.local.entity.Match
 import com.example.data.local.entity.MatchEvent
 import com.example.data.local.entity.Player
 import com.example.data.local.entity.Team
+import com.example.data.local.entity.Tournament
 
 data class ScorerStat(
     val player: Player,
@@ -94,10 +95,9 @@ object StatsCalculator {
         val teamMap = teams.associateBy { it.id }
         val goalkeepers = players.filter { it.isGoalkeeper }
 
-        // Find teams that reached Semifinals or Finals if any knockout matches exist
         val semiOrFinalTeamIds = matches.filter { m ->
             m.roundName.contains("Semi", ignoreCase = true) ||
-            m.roundName.contains("Final", ignoreCase = true)
+                m.roundName.contains("Final", ignoreCase = true)
         }.flatMap { listOf(it.homeTeamId, it.awayTeamId) }.toSet()
 
         val stats = mutableListOf<GoalkeeperStat>()
@@ -107,7 +107,6 @@ object StatsCalculator {
             val pj = teamMatches.size
             if (pj < minMatchesRequired) continue
 
-            // If tournament has reached knockout stages (semifinals/finals) or requireSemifinals is true
             if ((requireSemifinals || semiOrFinalTeamIds.isNotEmpty()) && semiOrFinalTeamIds.isNotEmpty()) {
                 if (!semiOrFinalTeamIds.contains(team.id)) {
                     continue
@@ -182,5 +181,101 @@ object StatsCalculator {
             val team = teamMap[player.teamId] ?: return@mapNotNull null
             MvpStat(player = player, team = team, mvpCount = count)
         }.sortedByDescending { it.mvpCount }
+    }
+
+    /**
+     * Computes real player performance rating percentage (50..99) using match stats & events:
+     * Goals (+5), Assists (+3), MVPs (+6), Yellow (-2), Red (-6), Team finished matches (+1 each),
+     * plus Goalkeeper clean sheets (+5 each) & low goals conceded bonus.
+     */
+    fun calculatePlayerRatings(
+        matches: List<Match>,
+        events: List<MatchEvent>,
+        players: List<Player>
+    ): Map<Long, Int> {
+        val finishedMatches = matches.filter { it.status == "FINISHED" }
+        val goalsByPlayer = mutableMapOf<Long, Int>()
+        val assistsByPlayer = mutableMapOf<Long, Int>()
+        val mvpsByPlayer = mutableMapOf<Long, Int>()
+        val yellowsByPlayer = mutableMapOf<Long, Int>()
+        val redsByPlayer = mutableMapOf<Long, Int>()
+
+        for (e in events) {
+            when (e.eventType) {
+                "GOAL", "PENALTY_GOAL" -> e.playerId?.let {
+                    goalsByPlayer[it] = (goalsByPlayer[it] ?: 0) + 1
+                }
+                "YELLOW_CARD" -> e.playerId?.let {
+                    yellowsByPlayer[it] = (yellowsByPlayer[it] ?: 0) + 1
+                }
+                "RED_CARD" -> e.playerId?.let {
+                    redsByPlayer[it] = (redsByPlayer[it] ?: 0) + 1
+                }
+                "MVP" -> e.playerId?.let {
+                    mvpsByPlayer[it] = (mvpsByPlayer[it] ?: 0) + 1
+                }
+            }
+            e.assistPlayerId?.let {
+                assistsByPlayer[it] = (assistsByPlayer[it] ?: 0) + 1
+            }
+        }
+
+        val matchesByTeam = mutableMapOf<Long, List<Match>>()
+        finishedMatches.forEach { m ->
+            matchesByTeam.getOrPut(m.homeTeamId) { mutableListOf() }.let {
+                (it as MutableList).add(m)
+            }
+            matchesByTeam.getOrPut(m.awayTeamId) { mutableListOf() }.let {
+                (it as MutableList).add(m)
+            }
+        }
+
+        return players.associate { p ->
+            val teamMatches = matchesByTeam[p.teamId].orEmpty()
+            val pj = teamMatches.size
+            val goals = goalsByPlayer[p.id] ?: 0
+            val assists = assistsByPlayer[p.id] ?: 0
+            val mvps = mvpsByPlayer[p.id] ?: 0
+            val yellows = yellowsByPlayer[p.id] ?: 0
+            val reds = redsByPlayer[p.id] ?: 0
+
+            val base = if (p.isCaptain) 74 else 70
+            var score = base + (pj.coerceAtMost(8)) + (goals * 5) + (assists * 3) + (mvps * 6) - (yellows * 2) - (reds * 6)
+
+            if (p.isGoalkeeper && pj > 0) {
+                var cleanSheets = 0
+                var conceded = 0
+                for (m in teamMatches) {
+                    val against = if (m.homeTeamId == p.teamId) m.awayScore else m.homeScore
+                    conceded += against
+                    if (against == 0) cleanSheets++
+                }
+                score += (cleanSheets * 5) - (conceded / 2)
+            }
+
+            p.id to score.coerceIn(50, 99)
+        }
+    }
+
+    fun determineTournamentChampionId(
+        tournament: Tournament,
+        matches: List<Match>,
+        teams: List<Team>
+    ): Long? {
+        if (tournament.championTeamId != null) return tournament.championTeamId
+        val finishedMatches = matches.filter { it.status == "FINISHED" }
+        val finalMatches = finishedMatches.filter {
+            it.roundName.equals("Gran Final", ignoreCase = true) ||
+                it.roundName.equals("Final", ignoreCase = true) ||
+                it.roundName.startsWith("Final ", ignoreCase = true)
+        }
+        if (finalMatches.isNotEmpty()) {
+            val f = finalMatches.first()
+            return TournamentScheduler.calculateSeriesWinnerId(f.homeTeamId, f.awayTeamId, finalMatches)
+        }
+        if (tournament.status == "FINISHED" && teams.isNotEmpty() && finishedMatches.isNotEmpty()) {
+            return StandingsCalculator.calculate(teams, finishedMatches).firstOrNull()?.team?.id
+        }
+        return null
     }
 }

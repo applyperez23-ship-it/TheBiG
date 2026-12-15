@@ -1,19 +1,20 @@
 package com.example.util
 
+import android.content.ContentValues
 import android.content.Context
 import android.content.Intent
 import android.graphics.Bitmap
-import android.graphics.BitmapFactory
 import android.graphics.Color
 import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
 import android.net.Uri
+import android.os.Build
+import android.os.Environment
+import android.provider.MediaStore
 import android.util.Base64
 import androidx.core.content.FileProvider
-import com.example.data.local.entity.Match
 import com.example.data.local.entity.Player
 import com.example.data.local.entity.Team
-import com.example.data.local.entity.Tournament
 import com.example.data.repository.TheBiGRepository
 import com.google.zxing.BarcodeFormat
 import com.google.zxing.BinaryBitmap
@@ -30,6 +31,10 @@ import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.FileInputStream
 import java.io.FileOutputStream
+import java.io.OutputStream
+import java.util.UUID
+import java.util.zip.GZIPInputStream
+import java.util.zip.GZIPOutputStream
 import java.util.zip.ZipEntry
 import java.util.zip.ZipInputStream
 import java.util.zip.ZipOutputStream
@@ -47,6 +52,9 @@ data class ConflictCheckResult(
 
 object TheBiGBackupHelper {
 
+    private const val QR_GZ_PREFIX = "TBGZ:"
+    private const val QR_CHUNK_PREFIX = "TBCHUNK:"
+
     /**
      * Checks if the device has an active internet or local network connection.
      */
@@ -55,13 +63,14 @@ object TheBiGBackupHelper {
         val activeNetwork = connectivityManager.activeNetwork ?: return false
         val capabilities = connectivityManager.getNetworkCapabilities(activeNetwork) ?: return false
         return capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) ||
-               capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_WIFI_P2P)
+            capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_WIFI_P2P) ||
+            capabilities.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)
     }
 
     /**
      * Generates an Android Bitmap QR Code using ZXing.
      */
-    fun generateQrBitmap(content: String, sizePx: Int = 512): Bitmap {
+    fun generateQrBitmap(content: String, sizePx: Int = 560): Bitmap {
         val writer = QRCodeWriter()
         val bitMatrix = writer.encode(content, BarcodeFormat.QR_CODE, sizePx, sizePx)
         val width = bitMatrix.width
@@ -89,9 +98,79 @@ object TheBiGBackupHelper {
             val binaryBitmap = BinaryBitmap(HybridBinarizer(source))
             val reader = MultiFormatReader()
             reader.decode(binaryBitmap).text
-        } catch (e: Exception) {
+        } catch (_: Exception) {
             null
         }
+    }
+
+    /**
+     * Compresses raw JSON payload with GZIP + Base64 for compact QR transfer.
+     * Uses java.util.Base64 (API 26+) so it also runs cleanly in JVM unit tests.
+     */
+    fun compressForQr(rawJson: String): String {
+        val baos = ByteArrayOutputStream()
+        GZIPOutputStream(baos).use { gzip ->
+            gzip.write(rawJson.toByteArray(Charsets.UTF_8))
+        }
+        val b64 = java.util.Base64.getEncoder().encodeToString(baos.toByteArray())
+        return "$QR_GZ_PREFIX$b64"
+    }
+
+    /**
+     * Generates 1 compact QR string or multiple TBCHUNK:index/total:payload parts
+     * when payload exceeds a single readable QR code.
+     */
+    fun generateQrChunks(rawJson: String, maxChunkLen: Int = 1100): List<String> {
+        val compressed = compressForQr(rawJson)
+        if (compressed.length <= maxChunkLen) {
+            return listOf(compressed)
+        }
+        val parts = compressed.chunked(maxChunkLen.coerceAtLeast(256))
+        val total = parts.size
+        return parts.mapIndexed { idx, part ->
+            "$QR_CHUNK_PREFIX${idx + 1}/$total:$part"
+        }
+    }
+
+    /**
+     * Parses a multi-part QR chunk (`TBCHUNK:idx/total:payload`) into (1-based index, total, payload).
+     */
+    fun parseQrChunk(raw: String): Triple<Int, Int, String>? {
+        val trimmed = raw.trim()
+        if (!trimmed.startsWith(QR_CHUNK_PREFIX)) return null
+        val rest = trimmed.removePrefix(QR_CHUNK_PREFIX)
+        val colonIdx = rest.indexOf(':')
+        if (colonIdx <= 0) return null
+        val header = rest.substring(0, colonIdx)
+        val payload = rest.substring(colonIdx + 1)
+        val slashParts = header.split("/")
+        if (slashParts.size != 2) return null
+        val index = slashParts[0].toIntOrNull() ?: return null
+        val total = slashParts[1].toIntOrNull() ?: return null
+        if (index !in 1..total || total <= 0) return null
+        return Triple(index, total, payload)
+    }
+
+    /**
+     * Decompresses a scanned QR payload (`TBGZ:...` or plain `{...}` JSON or Base64 `.tb`).
+     */
+    fun decompressQrPayload(scanned: String): String? {
+        val trimmed = scanned.trim()
+        if (trimmed.isBlank()) return null
+        if (trimmed.startsWith("{")) return trimmed
+        if (trimmed.startsWith(QR_GZ_PREFIX)) {
+            return try {
+                val b64 = trimmed.removePrefix(QR_GZ_PREFIX)
+                val compressedBytes = java.util.Base64.getDecoder().decode(b64)
+                GZIPInputStream(ByteArrayInputStream(compressedBytes)).use { gzip ->
+                    gzip.bufferedReader(Charsets.UTF_8).readText()
+                }
+            } catch (_: Exception) {
+                null
+            }
+        }
+        val extracted = extractJsonFromTbContent(trimmed)
+        return extracted.takeIf { it.trim().startsWith("{") }
     }
 
     /**
@@ -110,13 +189,13 @@ object TheBiGBackupHelper {
             if (bytes != null && bytes.isNotEmpty()) {
                 Base64.encodeToString(bytes, Base64.NO_WRAP)
             } else null
-        } catch (e: Exception) {
+        } catch (_: Exception) {
             null
         }
     }
 
     /**
-     * Decodes a Base64 string and writes it to a file in app storage, returning its file Uri string.
+     * Decodes a Base64 string and writes it to a UUID-unique file in app storage, returning its file Uri string.
      */
     fun base64ToFileUri(context: Context, base64Str: String?, subDirName: String, prefix: String): String? {
         if (base64Str.isNullOrBlank()) return null
@@ -124,10 +203,78 @@ object TheBiGBackupHelper {
             val bytes = Base64.decode(base64Str, Base64.DEFAULT)
             if (bytes == null || bytes.isEmpty()) return null
             val dir = File(context.filesDir, subDirName).apply { if (!exists()) mkdirs() }
-            val file = File(dir, "${prefix}_${System.currentTimeMillis()}_${(1000..9999).random()}.png")
+            val uniqueId = UUID.randomUUID().toString().replace("-", "").take(12)
+            val file = File(dir, "${prefix}_$uniqueId.png")
             FileOutputStream(file).use { it.write(bytes) }
             Uri.fromFile(file).toString()
-        } catch (e: Exception) {
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    /**
+     * Saves any generated file (PNG image or .tb archive) to the user-visible public folder:
+     * `Download/TheBiG/<fileName>` via MediaStore on Android 10+ (API 29+) or public Downloads on API 26-28.
+     * Returns a display path string (e.g., "Download/TheBiG/archivo.png") on success, or null on failure.
+     */
+    fun saveFileToPublicDownloadsTheBiG(
+        context: Context,
+        fileName: String,
+        mimeType: String,
+        writeBytes: (OutputStream) -> Unit
+    ): String? {
+        val safeName = fileName.replace("[\\\\/:*?\"<>|]".toRegex(), "_")
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            try {
+                val resolver = context.contentResolver
+                val relativePath = "${Environment.DIRECTORY_DOWNLOADS}/TheBiG"
+                val values = ContentValues().apply {
+                    put(MediaStore.Downloads.DISPLAY_NAME, safeName)
+                    put(MediaStore.Downloads.MIME_TYPE, mimeType)
+                    put(MediaStore.Downloads.RELATIVE_PATH, relativePath)
+                    put(MediaStore.Downloads.IS_PENDING, 1)
+                }
+                val itemUri = resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)
+                    ?: return saveFallbackToAppStorage(context, safeName, writeBytes)
+                resolver.openOutputStream(itemUri)?.use { out ->
+                    writeBytes(out)
+                } ?: return saveFallbackToAppStorage(context, safeName, writeBytes)
+                val clearPending = ContentValues().apply {
+                    put(MediaStore.Downloads.IS_PENDING, 0)
+                }
+                resolver.update(itemUri, clearPending, null, null)
+                "Download/TheBiG/$safeName"
+            } catch (_: Exception) {
+                saveFallbackToAppStorage(context, safeName, writeBytes)
+            }
+        } else {
+            try {
+                val downloadsRoot = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS)
+                val theBiGDir = File(downloadsRoot, "TheBiG").apply { if (!exists()) mkdirs() }
+                if (theBiGDir.exists() && theBiGDir.canWrite()) {
+                    val destFile = File(theBiGDir, safeName)
+                    FileOutputStream(destFile).use { out -> writeBytes(out) }
+                    "Download/TheBiG/$safeName"
+                } else {
+                    saveFallbackToAppStorage(context, safeName, writeBytes)
+                }
+            } catch (_: Exception) {
+                saveFallbackToAppStorage(context, safeName, writeBytes)
+            }
+        }
+    }
+
+    private fun saveFallbackToAppStorage(
+        context: Context,
+        safeName: String,
+        writeBytes: (OutputStream) -> Unit
+    ): String? {
+        return try {
+            val dir = getTheBiGStorageDirectory(context)
+            val destFile = File(dir, safeName)
+            FileOutputStream(destFile).use { out -> writeBytes(out) }
+            "TheBiG/$safeName"
+        } catch (_: Exception) {
             null
         }
     }
@@ -146,7 +293,7 @@ object TheBiGBackupHelper {
             val jsonContent = repository.exportTournamentToJson(tournamentId, context)
             val root = JSONObject(jsonContent)
             root.put("format", "THEBIG_TB_ZIP")
-            root.put("version", 9)
+            root.put("version", 10)
             root.put("type", "TOURNAMENT")
 
             val teams = repository.getTeamsForTournamentOnce(tournamentId)
@@ -176,13 +323,8 @@ object TheBiGBackupHelper {
 
             writeTbZipFile(zipFile, root.toString(2), crestsToZip)
 
-            // Centralize a persistent copy in dedicated TheBiG directory
-            try {
-                val theBiGDir = getTheBiGStorageDirectory(context)
-                val targetFile = File(theBiGDir, fileName)
-                zipFile.copyTo(targetFile, overwrite = true)
-            } catch (e: Exception) {
-                e.printStackTrace()
+            saveFileToPublicDownloadsTheBiG(context, fileName, "application/octet-stream") { out ->
+                FileInputStream(zipFile).use { it.copyTo(out) }
             }
 
             FileProvider.getUriForFile(
@@ -197,7 +339,7 @@ object TheBiGBackupHelper {
     }
 
     /**
-     * Dedicated 'TheBiG' folder in physical app storage for backups and assets.
+     * Dedicated 'TheBiG' fallback folder in app storage for internal backups and assets.
      */
     fun getTheBiGStorageDirectory(context: Context): File {
         val extFiles = context.getExternalFilesDir("TheBiG")
@@ -208,14 +350,6 @@ object TheBiGBackupHelper {
             if (extFiles.exists() && extFiles.canWrite()) {
                 return extFiles
             }
-        }
-        val extDocs = android.os.Environment.getExternalStoragePublicDirectory(android.os.Environment.DIRECTORY_DOCUMENTS)
-        val theBiGDir = File(extDocs, "TheBiG")
-        if (!theBiGDir.exists()) {
-            theBiGDir.mkdirs()
-        }
-        if (theBiGDir.exists() && theBiGDir.canWrite()) {
-            return theBiGDir
         }
         val fallback = File(context.filesDir, "TheBiG").apply { if (!exists()) mkdirs() }
         return fallback
@@ -232,7 +366,7 @@ object TheBiGBackupHelper {
             val jsonContent = repository.exportDatabaseToJson(context)
             val root = JSONObject(jsonContent)
             root.put("format", "THEBIG_TB_ZIP")
-            root.put("version", 9)
+            root.put("version", 10)
             root.put("type", "FULL")
 
             val allTeams = repository.getAllTeamsOnce()
@@ -262,12 +396,8 @@ object TheBiGBackupHelper {
 
             writeTbZipFile(zipFile, root.toString(2), crestsToZip)
 
-            try {
-                val theBiGDir = getTheBiGStorageDirectory(context)
-                val targetFile = File(theBiGDir, fileName)
-                zipFile.copyTo(targetFile, overwrite = true)
-            } catch (e: Exception) {
-                e.printStackTrace()
+            saveFileToPublicDownloadsTheBiG(context, fileName, "application/octet-stream") { out ->
+                FileInputStream(zipFile).use { it.copyTo(out) }
             }
 
             FileProvider.getUriForFile(
@@ -296,7 +426,7 @@ object TheBiGBackupHelper {
 
             val root = JSONObject()
             root.put("format", "THEBIG_TB_ZIP")
-            root.put("version", 7)
+            root.put("version", 10)
             root.put("type", "SINGLE_TEAM")
             root.put("timestamp", System.currentTimeMillis())
 
@@ -357,12 +487,8 @@ object TheBiGBackupHelper {
 
             writeTbZipFile(zipFile, root.toString(2), crestsToZip)
 
-            try {
-                val theBiGDir = getTheBiGStorageDirectory(context)
-                val targetFile = File(theBiGDir, fileName)
-                zipFile.copyTo(targetFile, overwrite = true)
-            } catch (e: Exception) {
-                e.printStackTrace()
+            saveFileToPublicDownloadsTheBiG(context, fileName, "application/octet-stream") { out ->
+                FileInputStream(zipFile).use { it.copyTo(out) }
             }
 
             FileProvider.getUriForFile(
@@ -382,13 +508,11 @@ object TheBiGBackupHelper {
         crests: List<Pair<String, File>>
     ) {
         ZipOutputStream(FileOutputStream(destFile)).use { zos ->
-            // Entry 1: data.json
             val jsonEntry = ZipEntry("data.json")
             zos.putNextEntry(jsonEntry)
             zos.write(jsonContent.toByteArray(Charsets.UTF_8))
             zos.closeEntry()
 
-            // Entries in crests/
             for ((entryName, file) in crests) {
                 if (file.exists()) {
                     val crestEntry = ZipEntry(entryName)
@@ -403,7 +527,7 @@ object TheBiGBackupHelper {
     }
 
     /**
-     * Checks if a .tb raw content string or byte array contains conflicting team or tournament names.
+     * Checks if a .tb raw content string contains conflicting team or tournament names.
      */
     suspend fun checkConflicts(
         repository: TheBiGRepository,
@@ -419,7 +543,6 @@ object TheBiGBackupHelper {
             val dupTeams = mutableListOf<String>()
             val dupTourneys = mutableListOf<String>()
 
-            // Check tournament
             if (root.has("tournament")) {
                 val tName = root.getJSONObject("tournament").getString("name")
                 if (existingTourneys.contains(tName.trim().lowercase())) {
@@ -436,7 +559,6 @@ object TheBiGBackupHelper {
                 }
             }
 
-            // Check teams
             if (root.has("team")) {
                 val tName = root.getJSONObject("team").getString("name")
                 if (existingTeams.contains(tName.trim().lowercase())) {
@@ -458,7 +580,7 @@ object TheBiGBackupHelper {
                 duplicateTeamNames = dupTeams,
                 duplicateTournamentNames = dupTourneys
             )
-        } catch (e: Exception) {
+        } catch (_: Exception) {
             ConflictCheckResult(hasConflict = false)
         }
     }
@@ -469,8 +591,10 @@ object TheBiGBackupHelper {
     fun extractJsonFromTbContent(tbContent: String): String {
         val trimmed = tbContent.trim()
         if (trimmed.startsWith("{")) return trimmed
+        if (trimmed.startsWith(QR_GZ_PREFIX)) {
+            return decompressQrPayload(trimmed) ?: trimmed
+        }
 
-        // Try base64 decoding if it was passed as base64-encoded zip
         try {
             val bytes = Base64.decode(trimmed, Base64.DEFAULT)
             if (bytes.size >= 4 && bytes[0] == 0x50.toByte() && bytes[1] == 0x4B.toByte()) {
@@ -484,8 +608,7 @@ object TheBiGBackupHelper {
                     }
                 }
             }
-        } catch (e: Exception) {
-            // Not base64
+        } catch (_: Exception) {
         }
         return trimmed
     }
@@ -503,7 +626,6 @@ object TheBiGBackupHelper {
             val jsonStr = extractJsonFromTbContent(tbContent)
             val root = JSONObject(jsonStr)
 
-            // If CREATE_COPY mode, append " (Copia)" to conflicting tournaments & teams
             if (conflictResolution == ConflictResolution.CREATE_COPY) {
                 val existingTeams = repository.getAllTeamsOnce().map { tm -> tm.name.trim().lowercase() }.toSet()
                 val existingTourneys = repository.getAllTournamentsOnce().map { tr -> tr.name.trim().lowercase() }.toSet()
@@ -659,8 +781,7 @@ object TheBiGBackupHelper {
                 }
                 val decStr = String(decoded, Charsets.UTF_8).trim()
                 if (decStr.startsWith("{")) return decStr
-            } catch (e: Exception) {
-                // Not base64
+            } catch (_: Exception) {
             }
             return rawStr
         } catch (e: Exception) {
@@ -681,46 +802,5 @@ object TheBiGBackupHelper {
             addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
         }
         context.startActivity(Intent.createChooser(intent, "Compartir Archivo .tb en TheBiG"))
-    }
-
-    /**
-     * Creates a compact spectator JSON snapshot for QR sharing.
-     */
-    fun createSpectatorPayload(
-        tournament: Tournament,
-        teams: List<Team>,
-        matches: List<Match>
-    ): String {
-        val obj = JSONObject()
-        obj.put("app", "TheBiG")
-        obj.put("role", "SPECTATOR")
-        obj.put("tName", tournament.name)
-        obj.put("tEd", tournament.edition)
-        obj.put("tStatus", tournament.status)
-
-        val teamsArr = JSONArray()
-        teams.forEach { t ->
-            val tObj = JSONObject()
-            tObj.put("id", t.id)
-            tObj.put("name", t.name)
-            tObj.put("code", t.shortName)
-            teamsArr.put(tObj)
-        }
-        obj.put("teams", teamsArr)
-
-        val matchesArr = JSONArray()
-        matches.take(30).forEach { m ->
-            val mObj = JSONObject()
-            mObj.put("h", m.homeTeamId)
-            mObj.put("a", m.awayTeamId)
-            mObj.put("hs", m.homeScore)
-            mObj.put("as", m.awayScore)
-            mObj.put("st", m.status)
-            mObj.put("rd", m.roundName)
-            matchesArr.put(mObj)
-        }
-        obj.put("matches", matchesArr)
-
-        return obj.toString()
     }
 }

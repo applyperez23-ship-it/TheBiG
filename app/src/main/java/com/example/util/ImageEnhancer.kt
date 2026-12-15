@@ -171,7 +171,7 @@ object ImageEnhancer {
         return try {
             val bmp = decodeSampledBitmapWithExif(context, sourceUri, maxDim) ?: return null
             val dir = File(context.filesDir, subDir).apply { if (!exists()) mkdirs() }
-            val destFile = File(dir, "${prefix}_${System.currentTimeMillis()}.png")
+            val destFile = File(dir, "${prefix}_${java.util.UUID.randomUUID()}.png")
             FileOutputStream(destFile).use { out ->
                 bmp.compress(Bitmap.CompressFormat.PNG, 92, out)
             }
@@ -191,7 +191,7 @@ object ImageEnhancer {
             val originalBitmap = decodeSampledBitmapWithExif(context, sourceUri, maxDim = 512) ?: return null
             val enhanced = enhanceCrestOrPhoto(originalBitmap)
             val dir = File(context.filesDir, "enhanced_crests").apply { if (!exists()) mkdirs() }
-            val destFile = File(dir, "enhanced_${System.currentTimeMillis()}.png")
+            val destFile = File(dir, "enhanced_${java.util.UUID.randomUUID()}.png")
             FileOutputStream(destFile).use { out ->
                 enhanced.compress(Bitmap.CompressFormat.PNG, 95, out)
             }

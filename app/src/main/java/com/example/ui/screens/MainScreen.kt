@@ -78,7 +78,8 @@ fun MainScreen(
     teamViewModel: TeamViewModel,
     matchViewModel: MatchViewModel,
     settingsViewModel: SettingsViewModel,
-    initialMatchId: Long? = null
+    initialMatchId: Long? = null,
+    onInitialMatchHandled: () -> Unit = {}
 ) {
     var selectedTab by remember { mutableIntStateOf(0) }
     val pagerState = rememberPagerState(pageCount = { 4 })
@@ -93,6 +94,13 @@ fun MainScreen(
             if (initialMatchId != null && initialMatchId > 0) AppDestination.MatchLive(initialMatchId)
             else AppDestination.Main
         )
+    }
+
+    LaunchedEffect(initialMatchId) {
+        if (initialMatchId != null && initialMatchId > 0) {
+            currentDestination = AppDestination.MatchLive(initialMatchId)
+            onInitialMatchHandled()
+        }
     }
 
     val onboardingShown by settingsViewModel.onboardingShown.collectAsStateWithLifecycle()

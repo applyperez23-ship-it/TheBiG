@@ -112,10 +112,56 @@ fun TeamDetailScreen(
     var showAddPlayerDialog by remember { mutableStateOf(false) }
     var showEditTeamDialog by remember { mutableStateOf(false) }
     var showTacticalPitch by remember { mutableStateOf(false) }
+    var showShareChooser by remember { mutableStateOf(false) }
     var errorMessage by remember { mutableStateOf<String?>(null) }
     var playerToDelete by remember { mutableStateOf<Player?>(null) }
+    var playerForPhotoPick by remember { mutableStateOf<Player?>(null) }
     var exportDialogData by remember { mutableStateOf<Triple<String, String, Any?>?>(null) }
+    var computedRatings by remember { mutableStateOf<Map<Long, Int>>(emptyMap()) }
+    var teamTitlesCount by remember { mutableIntStateOf(0) }
     val scope = rememberCoroutineScope()
+
+    val quickPlayerPhotoPicker = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.PickVisualMedia()
+    ) { uri: Uri? ->
+        val targetPlayer = playerForPhotoPick
+        if (uri != null && targetPlayer != null) {
+            val savedUri = ImageEnhancer.copyAndNormalizePhotoToInternal(
+                context = context,
+                sourceUri = uri,
+                subDir = "player_photos",
+                prefix = "player",
+                maxDim = 480
+            )
+            if (savedUri != null) {
+                viewModel.updatePlayer(targetPlayer.copy(photoUri = savedUri))
+            }
+        }
+        playerForPhotoPick = null
+    }
+
+    androidx.compose.runtime.LaunchedEffect(teamId, players) {
+        kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+            val db = TheBiGApp.instance.database
+            val allMatches = db.matchDao().getAllMatchesOnce()
+            val allEvents = db.matchEventDao().getAllEventsOnce()
+            val allTourneys = db.tournamentDao().getAllTournamentsOnce()
+            val ratings = com.example.domain.rules.StatsCalculator.calculatePlayerRatings(
+                matches = allMatches,
+                events = allEvents,
+                players = players
+            )
+            val titles = allTourneys.count { t ->
+                t.status == "FINISHED" && com.example.domain.rules.StatsCalculator.determineTournamentChampionId(
+                    tournament = t,
+                    matches = allMatches.filter { it.tournamentId == t.id },
+                    teams = teams
+                ) == teamId
+            }
+            computedRatings = ratings
+            teamTitlesCount = titles
+        }
+    }
 
     if (team == null) {
         Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
@@ -128,6 +174,11 @@ fun TeamDetailScreen(
         TacticalPitchScreen(
             team = team,
             players = players,
+            playerRatings = computedRatings,
+            teamTitlesCount = teamTitlesCount,
+            onUpdatePlayerPhoto = { p, newUri ->
+                viewModel.updatePlayer(p.copy(photoUri = newUri))
+            },
             onBack = { showTacticalPitch = false }
         )
         return
@@ -178,28 +229,12 @@ fun TeamDetailScreen(
                         Icon(Icons.Default.SportsSoccer, contentDescription = "Pizarra Táctica", tint = Color(0xFF10B981))
                     }
 
-                    // Export Squad Card
+                    // Unified Share / Export action button (single share icon)
                     IconButton(
-                        onClick = {
-                            val bmp = GraphicCardGenerator.generateSquadInstagramBitmap(team, players, context)
-                            exportDialogData = Triple("Plantilla ${team.name}", "Plantilla_${team.shortName}.png", bmp)
-                        }
+                        onClick = { showShareChooser = true },
+                        modifier = Modifier.testTag("team_unified_share_button")
                     ) {
-                        Icon(Icons.Default.PhotoLibrary, contentDescription = "Compartir Plantilla HD")
-                    }
-
-                    // Export .tb file
-                    IconButton(
-                        onClick = {
-                            scope.launch {
-                                val uri = TheBiGBackupHelper.exportSingleTeamTbFile(context, TheBiGApp.instance.repository, team.id)
-                                if (uri != null) {
-                                    exportDialogData = Triple("Exportar Club ${team.name}", "Club_${team.shortName}_backup.tb", uri)
-                                }
-                            }
-                        }
-                    ) {
-                        Icon(Icons.Default.Share, contentDescription = "Exportar Club (.tb)")
+                        Icon(Icons.Default.Share, contentDescription = "Compartir o Exportar Club")
                     }
 
                     IconButton(onClick = { showEditTeamDialog = true }) {
@@ -322,6 +357,12 @@ fun TeamDetailScreen(
                         PlayerRowCard(
                             player = player,
                             team = team,
+                            onChangePhoto = {
+                                playerForPhotoPick = player
+                                quickPlayerPhotoPicker.launch(
+                                    PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                                )
+                            },
                             onToggleCaptain = { viewModel.toggleCaptain(team.id, player.id, player.isCaptain) },
                             onDelete = { playerToDelete = player }
                         )
@@ -390,6 +431,49 @@ fun TeamDetailScreen(
         )
     }
 
+    if (showShareChooser) {
+        AlertDialog(
+            onDismissRequest = { showShareChooser = false },
+            title = { Text("Compartir o Guardar Club", fontWeight = FontWeight.Bold) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Button(
+                        onClick = {
+                            showShareChooser = false
+                            val bmp = GraphicCardGenerator.generateSquadInstagramBitmap(team, players, context)
+                            exportDialogData = Triple("Plantilla ${team.name}", "Plantilla_${team.shortName}.png", bmp)
+                        },
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Icon(Icons.Default.PhotoLibrary, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text("Imagen HD de Plantilla")
+                    }
+                    OutlinedButton(
+                        onClick = {
+                            showShareChooser = false
+                            scope.launch {
+                                val uri = TheBiGBackupHelper.exportSingleTeamTbFile(context, TheBiGApp.instance.repository, team.id)
+                                if (uri != null) {
+                                    exportDialogData = Triple("Exportar Club ${team.name}", "Club_${team.shortName}_backup.tb", uri)
+                                }
+                            }
+                        },
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Icon(Icons.Default.Share, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text("Respaldo del Club (.tb)")
+                    }
+                }
+            },
+            confirmButton = {},
+            dismissButton = {
+                OutlinedButton(onClick = { showShareChooser = false }) { Text("Cancelar") }
+            }
+        )
+    }
+
     exportDialogData?.let { (title, fileName, payload) ->
         ExportSaveOrShareDialog(
             title = title,
@@ -406,6 +490,7 @@ fun TeamDetailScreen(
 private fun PlayerRowCard(
     player: Player,
     team: Team,
+    onChangePhoto: () -> Unit,
     onToggleCaptain: () -> Unit,
     onDelete: () -> Unit
 ) {
@@ -423,26 +508,34 @@ private fun PlayerRowCard(
                 .padding(horizontal = 12.dp, vertical = 8.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            if (!player.photoUri.isNullOrBlank()) {
-                coil.compose.AsyncImage(
-                    model = coil.request.ImageRequest.Builder(LocalContext.current)
-                        .data(player.photoUri)
-                        .crossfade(true)
-                        .build(),
-                    contentDescription = player.name,
-                    contentScale = androidx.compose.ui.layout.ContentScale.Crop,
-                    modifier = Modifier
-                        .size(38.dp)
-                        .clip(CircleShape)
-                        .border(1.5.dp, Color(0xFFF59E0B), CircleShape)
-                )
-            } else {
-                TeamJerseyView(
-                    team = team,
-                    isGoalkeeper = player.isGoalkeeper,
-                    dorsal = player.dorsal,
-                    size = 38.dp
-                )
+            Box(
+                modifier = Modifier
+                    .clickable(onClick = onChangePhoto)
+                    .testTag("player_photo_avatar_${player.id}")
+            ) {
+                if (!player.photoUri.isNullOrBlank()) {
+                    coil.compose.AsyncImage(
+                        model = coil.request.ImageRequest.Builder(LocalContext.current)
+                            .data(player.photoUri)
+                            .memoryCacheKey(player.photoUri)
+                            .diskCacheKey(player.photoUri)
+                            .crossfade(true)
+                            .build(),
+                        contentDescription = "Foto de ${player.name}",
+                        contentScale = androidx.compose.ui.layout.ContentScale.Crop,
+                        modifier = Modifier
+                            .size(40.dp)
+                            .clip(CircleShape)
+                            .border(1.5.dp, Color(0xFFF59E0B), CircleShape)
+                    )
+                } else {
+                    TeamJerseyView(
+                        team = team,
+                        isGoalkeeper = player.isGoalkeeper,
+                        dorsal = player.dorsal,
+                        size = 40.dp
+                    )
+                }
             }
 
             Spacer(modifier = Modifier.width(12.dp))
@@ -497,6 +590,18 @@ private fun PlayerRowCard(
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
+                )
+            }
+
+            IconButton(
+                onClick = onChangePhoto,
+                modifier = Modifier.testTag("change_photo_button_${player.id}")
+            ) {
+                Icon(
+                    imageVector = Icons.Default.PhotoLibrary,
+                    contentDescription = "Subir o cambiar foto de ${player.name}",
+                    tint = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.size(19.dp)
                 )
             }
 
@@ -611,15 +716,6 @@ private fun AddPlayerDialog(
                     Text("Cinta de Capitán (C):", fontWeight = FontWeight.SemiBold)
                     Switch(checked = isCaptain, onCheckedChange = { isCaptain = it })
                 }
-
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text("Cuota de Torneo Pagada:", fontWeight = FontWeight.SemiBold)
-                    Switch(checked = feePaid, onCheckedChange = { feePaid = it })
-                }
             }
         },
         confirmButton = {
@@ -627,7 +723,7 @@ private fun AddPlayerDialog(
                 onClick = {
                     val dNum = dorsal.toIntOrNull() ?: suggestedDorsal
                     if (name.isNotBlank()) {
-                        onConfirm(name, dNum, isGoalkeeper, feePaid, isCaptain, selectedPhotoUri)
+                        onConfirm(name, dNum, isGoalkeeper, false, isCaptain, selectedPhotoUri)
                     }
                 },
                 enabled = name.isNotBlank(),

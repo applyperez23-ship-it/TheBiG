@@ -1,9 +1,18 @@
 package com.example.domain.rules
 
 import com.example.data.local.entity.Match
+import com.example.data.local.entity.MatchEvent
+import com.example.data.local.entity.Player
 import com.example.data.local.entity.Team
+import com.example.data.local.entity.Tournament
 import com.example.data.local.entity.TournamentModes
+import com.example.data.local.entity.TournamentPlayerPayment
+import com.example.data.local.entity.TournamentTeamCrossRef
+import com.example.util.LocalWifiTransferManager
+import com.example.util.TheBiGBackupHelper
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotEquals
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -37,6 +46,7 @@ class TournamentDomainRulesTest {
             regularRounds = 3
         )
         assertEquals(3, regular.size)
+        regular.forEach { m -> assertNotEquals(m.homeTeamId, m.awayTeamId) }
 
         val byes = TournamentScheduler.computeByeTeamsByRound(regular, teams)
         assertEquals(3, byes.size)
@@ -73,6 +83,52 @@ class TournamentDomainRulesTest {
     }
 
     @Test
+    fun `groups and cup honors repechaje single leg and semiFinals two legged independently`() {
+        val teams = (1L..6L).map { team(it, "T$it") }
+        val regular = TournamentScheduler.generateSchedule(
+            tournamentId = 15L,
+            tournamentType = TournamentModes.GROUPS_CUP,
+            teams = teams,
+            regularRounds = 3
+        )
+        regular.forEach { m -> assertNotEquals(m.homeTeamId, m.awayTeamId) }
+
+        val finishedRegular = regular.map { m ->
+            val hWins = m.homeTeamId < m.awayTeamId
+            m.copy(
+                homeScore = if (hWins) 2 else 0,
+                awayScore = if (hWins) 0 else 2,
+                status = "FINISHED"
+            )
+        }
+
+        val repechajeMatches = TournamentScheduler.advanceToNextPhase(
+            tournamentId = 15L,
+            tournamentType = TournamentModes.GROUPS_CUP,
+            allMatches = finishedRegular,
+            enrolledTeams = teams,
+            repechajeTwoLegged = false,
+            semiFinalsTwoLegged = true
+        )
+        assertEquals(2, repechajeMatches.size)
+        assertTrue(repechajeMatches.all { it.roundName.startsWith("Repechaje") })
+        assertTrue(repechajeMatches.none { it.roundName.contains("(Ida)") })
+
+        val finishedRep = finishedRegular + repechajeMatches.map { it.copy(homeScore = 2, awayScore = 0, status = "FINISHED") }
+        val semiMatches = TournamentScheduler.advanceToNextPhase(
+            tournamentId = 15L,
+            tournamentType = TournamentModes.GROUPS_CUP,
+            allMatches = finishedRep,
+            enrolledTeams = teams,
+            repechajeTwoLegged = false,
+            semiFinalsTwoLegged = true
+        )
+        assertEquals(4, semiMatches.size)
+        assertTrue(semiMatches.any { it.roundName.contains("(Ida)") })
+        assertTrue(semiMatches.any { it.roundName.contains("(Vuelta)") })
+    }
+
+    @Test
     fun `five team cup creates previa with 3 BYE teams and advances cleanly`() {
         val teams = (1L..5L).map { team(it, "T$it") }
         val round1 = TournamentScheduler.generateSchedule(
@@ -82,6 +138,7 @@ class TournamentDomainRulesTest {
         )
         assertEquals(1, round1.size)
         assertTrue(round1[0].roundName.contains("(Previa)"))
+        assertNotEquals(round1[0].homeTeamId, round1[0].awayTeamId)
 
         val byeMap = TournamentScheduler.computeByeTeamsByRound(round1, teams)
         val previaByes = byeMap[round1[0].roundName].orEmpty()
@@ -144,6 +201,102 @@ class TournamentDomainRulesTest {
         assertEquals(1, standings[1].pts)
         assertEquals(1L, standings[2].team.id)
         assertTrue(standings[2].isWithdrawn)
+    }
+
+    @Test
+    fun `finances disabled zeros summary and zero player payments yields zero actual revenue`() {
+        val disabledTourney = Tournament(
+            id = 50L,
+            name = "Torneo Amistoso",
+            financesEnabled = false,
+            entryFee = 100.0,
+            playersPerTeam = 7
+        )
+        val crossRefs = listOf(
+            TournamentTeamCrossRef(tournamentId = 50L, teamId = 1L, feePaid = true),
+            TournamentTeamCrossRef(tournamentId = 50L, teamId = 2L, feePaid = false)
+        )
+        val disabledSummary = PrizeCalculator.calculate(disabledTourney, crossRefs)
+        assertEquals(0.0, disabledSummary.estimatedRevenue, 0.001)
+        assertEquals(0.0, disabledSummary.actualRevenue, 0.001)
+
+        val enabledTourney = Tournament(
+            id = 51L,
+            name = "Copa Oficial",
+            financesEnabled = true,
+            financialModel = "BY_PLAYER",
+            entryFee = 20.0,
+            playersPerTeam = 5
+        )
+        val players = listOf(
+            Player(id = 101L, teamId = 1L, name = "Jugador Uno", dorsal = 10),
+            Player(id = 102L, teamId = 2L, name = "Jugador Dos", dorsal = 9)
+        )
+        // CrossRef feePaid = false and NO TournamentPlayerPayment records -> 0% collected!
+        val zeroRefs = listOf(
+            TournamentTeamCrossRef(tournamentId = 51L, teamId = 1L, feePaid = false),
+            TournamentTeamCrossRef(tournamentId = 51L, teamId = 2L, feePaid = false)
+        )
+        val zeroSummary = PrizeCalculator.calculate(
+            tournament = enabledTourney,
+            crossRefs = zeroRefs,
+            players = players,
+            playerPayments = emptyList()
+        )
+        assertEquals(0.0, zeroSummary.actualRevenue, 0.001)
+
+        // Adding an isolated payment for player 101 in tournament 51 increases actual revenue cleanly
+        val onePaymentSummary = PrizeCalculator.calculate(
+            tournament = enabledTourney,
+            crossRefs = zeroRefs,
+            players = players,
+            playerPayments = listOf(TournamentPlayerPayment(tournamentId = 51L, teamId = 1L, playerId = 101L, feePaid = true))
+        )
+        assertEquals(20.0, onePaymentSummary.actualRevenue, 0.001)
+    }
+
+    @Test
+    fun `player performance ratings reflect match activity goals assists cards and mvp`() {
+        val players = listOf(
+            Player(id = 1L, teamId = 10L, name = "Estrella", dorsal = 10, isCaptain = true),
+            Player(id = 2L, teamId = 20L, name = "Amonestado", dorsal = 4, isCaptain = false),
+            Player(id = 3L, teamId = 10L, name = "Arquero", dorsal = 1, isGoalkeeper = true)
+        )
+        val matches = listOf(
+            Match(id = 100L, tournamentId = 1L, homeTeamId = 10L, awayTeamId = 20L, homeScore = 2, awayScore = 0, status = "FINISHED")
+        )
+        val events = listOf(
+            MatchEvent(matchId = 100L, teamId = 10L, playerId = 1L, eventType = "GOAL", minute = 12),
+            MatchEvent(matchId = 100L, teamId = 10L, playerId = 1L, eventType = "MVP", minute = 50),
+            MatchEvent(matchId = 100L, teamId = 20L, playerId = 2L, eventType = "RED_CARD", minute = 40)
+        )
+
+        val ratings = StatsCalculator.calculatePlayerRatings(matches, events, players)
+        assertTrue((ratings[1L] ?: 0) > (ratings[2L] ?: 0))
+        assertTrue((ratings[3L] ?: 0) >= 75) // Captain base 70 + 1 match + 5 clean sheet = 76
+    }
+
+    @Test
+    fun `qr compression chunking and wifi qr payload round-trip cleanly`() {
+        val variedEntities = (1..240).joinToString(",") { i ->
+            val hash = ((i * 7919) + (i * i * 31)) % 999983
+            "{\"id\":$i,\"code\":\"C${hash.toString(36)}\",\"score\":${i % 17}}"
+        }
+        val sampleJson = "{\"app\":\"TheBiG\",\"records\":[$variedEntities]}"
+        val compressed = TheBiGBackupHelper.compressForQr(sampleJson)
+        assertTrue(compressed.startsWith("TBGZ:"))
+        assertEquals(sampleJson, TheBiGBackupHelper.decompressQrPayload(compressed))
+
+        val chunks = TheBiGBackupHelper.generateQrChunks(sampleJson, maxChunkLen = 280)
+        assertTrue(chunks.size >= 2)
+        val reassembled = chunks.mapNotNull { TheBiGBackupHelper.parseQrChunk(it) }
+            .sortedBy { it.first }
+            .joinToString("") { it.third }
+        assertEquals(sampleJson, TheBiGBackupHelper.decompressQrPayload(reassembled))
+
+        val wifiPayload = LocalWifiTransferManager.buildWifiQrPayload("192.168.1.44", 48621)
+        assertEquals("192.168.1.44" to 48621, LocalWifiTransferManager.parseWifiQrPayload(wifiPayload))
+        assertNull(LocalWifiTransferManager.parseWifiQrPayload("INVALID:123"))
     }
 
     @Test

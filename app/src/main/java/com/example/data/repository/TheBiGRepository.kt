@@ -8,6 +8,7 @@ import com.example.data.local.entity.MatchEvent
 import com.example.data.local.entity.Player
 import com.example.data.local.entity.Team
 import com.example.data.local.entity.Tournament
+import com.example.data.local.entity.TournamentPlayerPayment
 import com.example.data.local.entity.TournamentTeamCrossRef
 import com.example.util.TheBiGBackupHelper
 import kotlinx.coroutines.Dispatchers
@@ -47,11 +48,42 @@ class TheBiGRepository(private val db: TheBiGDatabase) {
     suspend fun savePlayer(player: Player): Long = db.playerDao().insertPlayer(player)
     suspend fun updatePlayer(player: Player) = db.playerDao().updatePlayer(player)
     suspend fun deletePlayer(id: Long) = db.playerDao().deletePlayerById(id)
-    suspend fun updatePlayerFeeStatus(playerId: Long, feePaid: Boolean) = db.playerDao().updatePlayerFeeStatus(playerId, feePaid)
     suspend fun setTeamCaptain(teamId: Long, playerId: Long, isCaptain: Boolean) {
         db.playerDao().clearCaptainForTeam(teamId)
         if (isCaptain) {
             db.playerDao().setPlayerCaptainStatus(playerId, true)
+        }
+    }
+
+    // --- Tournament-Isolated Player Payments ---
+    fun getPlayerPaymentsForTournament(tournamentId: Long): Flow<List<TournamentPlayerPayment>> =
+        db.tournamentPlayerPaymentDao().getPaymentsForTournament(tournamentId)
+
+    suspend fun getPlayerPaymentsForTournamentOnce(tournamentId: Long): List<TournamentPlayerPayment> =
+        db.tournamentPlayerPaymentDao().getPaymentsForTournamentOnce(tournamentId)
+
+    suspend fun setPlayerTournamentPayment(
+        tournamentId: Long,
+        teamId: Long,
+        playerId: Long,
+        feePaid: Boolean
+    ) {
+        db.tournamentPlayerPaymentDao().upsertPayment(
+            TournamentPlayerPayment(
+                tournamentId = tournamentId,
+                playerId = playerId,
+                teamId = teamId,
+                feePaid = feePaid
+            )
+        )
+        // Synchronize club CrossRef status when all squad players are paid / any becomes unpaid
+        val roster = db.playerDao().getPlayersForTeamOnce(teamId)
+        if (roster.isNotEmpty()) {
+            val allPayments = db.tournamentPlayerPaymentDao().getPaymentsForTournamentOnce(tournamentId)
+                .filter { it.teamId == teamId }
+                .associate { it.playerId to it.feePaid }
+            val allPaid = roster.all { allPayments[it.id] == true }
+            db.tournamentTeamDao().updateTournamentTeamFee(tournamentId, teamId, allPaid)
         }
     }
 
@@ -78,6 +110,7 @@ class TheBiGRepository(private val db: TheBiGDatabase) {
     suspend fun removeTeamFromTournament(tournamentId: Long, teamId: Long) {
         val matches = db.matchDao().getMatchesForTournamentOnce(tournamentId)
         if (matches.isEmpty()) {
+            db.tournamentPlayerPaymentDao().deletePaymentsForTeamInTournament(tournamentId, teamId)
             db.tournamentTeamDao().removeTeamFromTournament(tournamentId, teamId)
             return
         }
@@ -96,6 +129,18 @@ class TheBiGRepository(private val db: TheBiGDatabase) {
 
     suspend fun updateTournamentTeamFee(tournamentId: Long, teamId: Long, feePaid: Boolean) {
         db.tournamentTeamDao().updateTournamentTeamFee(tournamentId, teamId, feePaid)
+        val roster = db.playerDao().getPlayersForTeamOnce(teamId)
+        if (roster.isNotEmpty()) {
+            val entries = roster.map { player ->
+                TournamentPlayerPayment(
+                    tournamentId = tournamentId,
+                    playerId = player.id,
+                    teamId = teamId,
+                    feePaid = feePaid
+                )
+            }
+            db.tournamentPlayerPaymentDao().upsertAllPayments(entries)
+        }
     }
 
     // --- Matches ---
@@ -183,14 +228,15 @@ class TheBiGRepository(private val db: TheBiGDatabase) {
         return createdMatches
     }
 
-    // --- Backup & Restore via JSON (Includes Base64 Shields & Player Photos) ---
+    // --- Backup & Restore via JSON (Includes Base64 Shields, Player Photos & Isolated Payments) ---
     suspend fun exportTournamentToJson(
         tournamentId: Long,
-        context: Context = TheBiGApp.instance
+        context: Context = TheBiGApp.instance,
+        includeImages: Boolean = true
     ): String = withContext(Dispatchers.IO) {
         val root = JSONObject()
         root.put("app", "TheBiG")
-        root.put("version", 9)
+        root.put("version", 10)
         root.put("timestamp", System.currentTimeMillis())
 
         val t = db.tournamentDao().getTournamentByIdOnce(tournamentId)
@@ -201,14 +247,14 @@ class TheBiGRepository(private val db: TheBiGDatabase) {
         val teams = db.teamDao().getTeamsForTournamentOnce(tournamentId)
         val teamArr = JSONArray()
         for (team in teams) {
-            teamArr.put(teamToJson(team, context))
+            teamArr.put(teamToJson(team, context, includeImages))
         }
         root.put("teams", teamArr)
 
         val players = db.playerDao().getPlayersForTeamsOnce(teams.map { it.id })
         val playerArr = JSONArray()
         for (p in players) {
-            playerArr.put(playerToJson(p, context))
+            playerArr.put(playerToJson(p, context, includeImages))
         }
         root.put("players", playerArr)
 
@@ -223,6 +269,18 @@ class TheBiGRepository(private val db: TheBiGDatabase) {
             })
         }
         root.put("tournamentTeams", crossArr)
+
+        val payments = db.tournamentPlayerPaymentDao().getPaymentsForTournamentOnce(tournamentId)
+        val payArr = JSONArray()
+        for (pay in payments) {
+            payArr.put(JSONObject().apply {
+                put("tournamentId", pay.tournamentId)
+                put("playerId", pay.playerId)
+                put("teamId", pay.teamId)
+                put("feePaid", pay.feePaid)
+            })
+        }
+        root.put("tournamentPlayerPayments", payArr)
 
         val matches = db.matchDao().getMatchesForTournamentOnce(tournamentId)
         val matchesArr = JSONArray()
@@ -242,11 +300,12 @@ class TheBiGRepository(private val db: TheBiGDatabase) {
     }
 
     suspend fun exportDatabaseToJson(
-        context: Context = TheBiGApp.instance
+        context: Context = TheBiGApp.instance,
+        includeImages: Boolean = true
     ): String = withContext(Dispatchers.IO) {
         val root = JSONObject()
         root.put("app", "TheBiG")
-        root.put("version", 9)
+        root.put("version", 10)
         root.put("timestamp", System.currentTimeMillis())
 
         val tList = db.tournamentDao().getAllTournamentsOnce()
@@ -259,14 +318,14 @@ class TheBiGRepository(private val db: TheBiGDatabase) {
         val teamList = db.teamDao().getAllTeamsOnce()
         val teamArr = JSONArray()
         for (team in teamList) {
-            teamArr.put(teamToJson(team, context))
+            teamArr.put(teamToJson(team, context, includeImages))
         }
         root.put("teams", teamArr)
 
         val playerList = db.playerDao().getAllPlayersOnce()
         val playerArr = JSONArray()
         for (p in playerList) {
-            playerArr.put(playerToJson(p, context))
+            playerArr.put(playerToJson(p, context, includeImages))
         }
         root.put("players", playerArr)
 
@@ -281,6 +340,18 @@ class TheBiGRepository(private val db: TheBiGDatabase) {
             })
         }
         root.put("tournamentTeams", crossArr)
+
+        val payments = db.tournamentPlayerPaymentDao().getAllPaymentsOnce()
+        val payArr = JSONArray()
+        for (pay in payments) {
+            payArr.put(JSONObject().apply {
+                put("tournamentId", pay.tournamentId)
+                put("playerId", pay.playerId)
+                put("teamId", pay.teamId)
+                put("feePaid", pay.feePaid)
+            })
+        }
+        root.put("tournamentPlayerPayments", payArr)
 
         val matches = db.matchDao().getAllMatchesOnce()
         val matchesArr = JSONArray()
@@ -325,7 +396,7 @@ class TheBiGRepository(private val db: TheBiGDatabase) {
             for (i in 0 until teamArr.length()) {
                 val obj = teamArr.getJSONObject(i)
                 val shieldUri = if (obj.has("customShieldBase64")) {
-                    TheBiGBackupHelper.base64ToFileUri(context, obj.getString("customShieldBase64"), "team_shields", "imported_shield")
+                    TheBiGBackupHelper.base64ToFileUri(context, obj.getString("customShieldBase64"), "team_shields", "imported_shield_${obj.optLong("id", i.toLong())}")
                 } else if (obj.has("customShieldUri") && !obj.isNull("customShieldUri")) {
                     obj.getString("customShieldUri")
                 } else null
@@ -349,7 +420,7 @@ class TheBiGRepository(private val db: TheBiGDatabase) {
             for (i in 0 until playerArr.length()) {
                 val obj = playerArr.getJSONObject(i)
                 val photoUri = if (obj.has("photoBase64")) {
-                    TheBiGBackupHelper.base64ToFileUri(context, obj.getString("photoBase64"), "player_photos", "imported_player")
+                    TheBiGBackupHelper.base64ToFileUri(context, obj.getString("photoBase64"), "player_photos", "imported_player_${obj.optLong("id", i.toLong())}")
                 } else if (obj.has("photoUri") && !obj.isNull("photoUri")) {
                     obj.getString("photoUri")
                 } else null
@@ -361,7 +432,7 @@ class TheBiGRepository(private val db: TheBiGDatabase) {
                     dorsal = obj.getInt("dorsal"),
                     isGoalkeeper = obj.optBoolean("isGoalkeeper", false),
                     isCaptain = obj.optBoolean("isCaptain", false),
-                    feePaid = obj.optBoolean("feePaid", false),
+                    feePaid = false, // Isolated per tournament
                     photoUri = photoUri
                 )
                 db.playerDao().insertPlayer(p)
@@ -386,9 +457,28 @@ class TheBiGRepository(private val db: TheBiGDatabase) {
                     val tmId = teamArr.getJSONObject(i).optLong("id", 0)
                     if (tId > 0 && tmId > 0) {
                         db.tournamentTeamDao().insertCrossRef(
-                            TournamentTeamCrossRef(tournamentId = tId, teamId = tmId, feePaid = true)
+                            TournamentTeamCrossRef(tournamentId = tId, teamId = tmId, feePaid = false)
                         )
                     }
+                }
+            }
+
+            val payArr = root.optJSONArray("tournamentPlayerPayments")
+            if (payArr != null) {
+                val list = mutableListOf<TournamentPlayerPayment>()
+                for (i in 0 until payArr.length()) {
+                    val obj = payArr.getJSONObject(i)
+                    list.add(
+                        TournamentPlayerPayment(
+                            tournamentId = obj.getLong("tournamentId"),
+                            playerId = obj.getLong("playerId"),
+                            teamId = obj.getLong("teamId"),
+                            feePaid = obj.optBoolean("feePaid", false)
+                        )
+                    )
+                }
+                if (list.isNotEmpty()) {
+                    db.tournamentPlayerPaymentDao().upsertAllPayments(list)
                 }
             }
 
@@ -396,11 +486,14 @@ class TheBiGRepository(private val db: TheBiGDatabase) {
             if (matchArr != null) {
                 for (i in 0 until matchArr.length()) {
                     val obj = matchArr.getJSONObject(i)
+                    val homeId = obj.getLong("homeTeamId")
+                    val awayId = obj.getLong("awayTeamId")
+                    if (homeId == awayId) continue
                     val m = Match(
                         id = obj.optLong("id", 0),
                         tournamentId = obj.optLong("tournamentId", tObj?.optLong("id", 0) ?: 0),
-                        homeTeamId = obj.getLong("homeTeamId"),
-                        awayTeamId = obj.getLong("awayTeamId"),
+                        homeTeamId = homeId,
+                        awayTeamId = awayId,
                         homeScore = obj.optInt("homeScore", 0),
                         awayScore = obj.optInt("awayScore", 0),
                         homePenalties = if (obj.has("homePenalties") && !obj.isNull("homePenalties")) obj.getInt("homePenalties") else null,
@@ -446,12 +539,17 @@ class TheBiGRepository(private val db: TheBiGDatabase) {
         put("edition", t.edition)
         put("entryFee", t.entryFee)
         put("playersPerTeam", t.playersPerTeam)
+        put("playersOnField", t.playersOnField)
         put("matchDurationMinutes", t.matchDurationMinutes)
         put("status", t.status)
         put("tournamentType", t.tournamentType)
         put("awardTiming", t.awardTiming)
+        put("financesEnabled", t.financesEnabled)
         put("financialModel", t.financialModel)
         put("isHomeAwayEnabled", t.isHomeAwayEnabled)
+        put("regularTwoLegged", t.regularTwoLegged)
+        put("repechajeTwoLegged", t.repechajeTwoLegged)
+        put("semiFinalsTwoLegged", t.semiFinalsTwoLegged)
         put("regularRounds", t.regularRounds)
         put("whatsappGroupUrl", t.whatsappGroupUrl)
         put("championTeamId", t.championTeamId)
@@ -472,12 +570,17 @@ class TheBiGRepository(private val db: TheBiGDatabase) {
         edition = obj.optString("edition", "1"),
         entryFee = obj.optDouble("entryFee", 0.0),
         playersPerTeam = obj.optInt("playersPerTeam", 7),
+        playersOnField = obj.optInt("playersOnField", obj.optInt("playersPerTeam", 7)),
         matchDurationMinutes = obj.optInt("matchDurationMinutes", 20),
         status = obj.optString("status", "PLANNING"),
         tournamentType = obj.optString("tournamentType", "LEAGUE"),
         awardTiming = obj.optString("awardTiming", "END_OF_LEAGUE"),
+        financesEnabled = obj.optBoolean("financesEnabled", true),
         financialModel = obj.optString("financialModel", "BY_TEAM"),
         isHomeAwayEnabled = obj.optBoolean("isHomeAwayEnabled", false),
+        regularTwoLegged = obj.optBoolean("regularTwoLegged", obj.optBoolean("isHomeAwayEnabled", false)),
+        repechajeTwoLegged = obj.optBoolean("repechajeTwoLegged", false),
+        semiFinalsTwoLegged = obj.optBoolean("semiFinalsTwoLegged", obj.optBoolean("isHomeAwayEnabled", false)),
         regularRounds = obj.optInt("regularRounds", 3).coerceAtLeast(3),
         whatsappGroupUrl = if (obj.has("whatsappGroupUrl") && !obj.isNull("whatsappGroupUrl")) obj.getString("whatsappGroupUrl") else null,
         championTeamId = if (obj.has("championTeamId") && !obj.isNull("championTeamId")) obj.getLong("championTeamId") else null,
@@ -492,7 +595,7 @@ class TheBiGRepository(private val db: TheBiGDatabase) {
         redCardFine = obj.optDouble("redCardFine", 10.0)
     )
 
-    private fun teamToJson(team: Team, context: Context) = JSONObject().apply {
+    private fun teamToJson(team: Team, context: Context, includeImages: Boolean) = JSONObject().apply {
         put("id", team.id)
         put("name", team.name)
         put("shortName", team.shortName)
@@ -503,22 +606,21 @@ class TheBiGRepository(private val db: TheBiGDatabase) {
         put("borderColorHex", team.borderColorHex)
         put("jerseyPattern", team.jerseyPattern)
         put("goalkeeperColorHex", team.goalkeeperColorHex)
-        if (team.customShieldUri != null) {
+        if (includeImages && team.customShieldUri != null) {
             put("customShieldUri", team.customShieldUri)
             val b64 = TheBiGBackupHelper.fileOrUriToBase64(context, team.customShieldUri)
             if (b64 != null) put("customShieldBase64", b64)
         }
     }
 
-    private fun playerToJson(p: Player, context: Context) = JSONObject().apply {
+    private fun playerToJson(p: Player, context: Context, includeImages: Boolean) = JSONObject().apply {
         put("id", p.id)
         put("teamId", p.teamId)
         put("name", p.name)
         put("dorsal", p.dorsal)
         put("isGoalkeeper", p.isGoalkeeper)
         put("isCaptain", p.isCaptain)
-        put("feePaid", p.feePaid)
-        if (p.photoUri != null) {
+        if (includeImages && p.photoUri != null) {
             put("photoUri", p.photoUri)
             val b64 = TheBiGBackupHelper.fileOrUriToBase64(context, p.photoUri)
             if (b64 != null) put("photoBase64", b64)

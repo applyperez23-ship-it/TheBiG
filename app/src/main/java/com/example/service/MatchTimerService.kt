@@ -3,6 +3,7 @@ package com.example.service
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
+import android.app.PendingIntent
 import android.app.Service
 import android.content.Context
 import android.content.Intent
@@ -12,6 +13,7 @@ import android.os.VibrationEffect
 import android.os.Vibrator
 import android.os.VibratorManager
 import androidx.core.app.NotificationCompat
+import com.example.MainActivity
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -346,15 +348,52 @@ class MatchTimerService : Service() {
         val title = "${state.homeTeamName} vs ${state.awayTeamName}"
         val content = "${state.fullClockDisplay} • ${state.currentPeriod}"
 
+        val openIntent = Intent(this, MainActivity::class.java).apply {
+            flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+            putExtra(MatchNotificationScheduler.EXTRA_MATCH_ID, state.matchId)
+        }
+        val contentPendingIntent = PendingIntent.getActivity(
+            this,
+            state.matchId.toInt().coerceAtLeast(1),
+            openIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+
         val builder = NotificationCompat.Builder(this, CHANNEL_ID)
             .setContentTitle(title)
             .setContentText(content)
             .setSmallIcon(android.R.drawable.ic_media_play)
+            .setContentIntent(contentPendingIntent)
             .setOngoing(state.isRunning)
             .setSilent(true)
             .setPriority(NotificationCompat.PRIORITY_LOW)
             .setCategory(NotificationCompat.CATEGORY_STATUS)
             .setOnlyAlertOnce(true)
+
+        if (state.currentPeriod != "Finalizado" && state.currentPeriod != "Descanso") {
+            val toggleAction = if (state.isRunning) ACTION_PAUSE else ACTION_RESUME
+            val toggleLabel = if (state.isRunning) "Pausar" else "Reanudar"
+            val toggleIcon = if (state.isRunning) android.R.drawable.ic_media_pause else android.R.drawable.ic_media_play
+            val actionIntent = Intent(this, MatchTimerService::class.java).apply { action = toggleAction }
+            val actionPendingIntent = PendingIntent.getService(
+                this,
+                if (state.isRunning) 201 else 202,
+                actionIntent,
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+            )
+            builder.addAction(toggleIcon, toggleLabel, actionPendingIntent)
+        } else if (state.currentPeriod == "Descanso") {
+            val secondHalfIntent = Intent(this, MatchTimerService::class.java).apply {
+                action = ACTION_START_SECOND_HALF
+            }
+            val secondHalfPendingIntent = PendingIntent.getService(
+                this,
+                203,
+                secondHalfIntent,
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+            )
+            builder.addAction(android.R.drawable.ic_media_play, "2do Tiempo", secondHalfPendingIntent)
+        }
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
             builder.setForegroundServiceBehavior(NotificationCompat.FOREGROUND_SERVICE_IMMEDIATE)

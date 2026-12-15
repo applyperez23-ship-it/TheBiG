@@ -133,11 +133,6 @@ class TeamViewModel(private val repository: TheBiGRepository) : ViewModel() {
         }
     }
 
-    fun togglePlayerFee(playerId: Long, currentPaid: Boolean) {
-        viewModelScope.launch {
-            repository.updatePlayerFeeStatus(playerId, !currentPaid)
-        }
-    }
 
     fun toggleCaptain(teamId: Long, playerId: Long, currentIsCaptain: Boolean) {
         viewModelScope.launch {

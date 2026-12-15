@@ -67,7 +67,7 @@ object TeamCrestHelper {
             }
 
             val dir = File(context.filesDir, "team_shields").apply { if (!exists()) mkdirs() }
-            val destFile = File(dir, "shield_${System.currentTimeMillis()}.png")
+            val destFile = File(dir, "shield_${java.util.UUID.randomUUID()}.png")
 
             // Decode sampled bitmap safely to prevent OOM
             val options = android.graphics.BitmapFactory.Options().apply { inJustDecodeBounds = true }
@@ -123,13 +123,19 @@ object TeamCrestHelper {
     ) {
         val p = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG)
 
-        // If custom URI exists, attempt to load bitmap
         var loadedCustom: android.graphics.Bitmap? = null
         if (!team.customShieldUri.isNullOrBlank() && context != null) {
             try {
                 val uri = Uri.parse(team.customShieldUri)
-                context.contentResolver.openInputStream(uri)?.use { stream ->
-                    loadedCustom = android.graphics.BitmapFactory.decodeStream(stream)
+                if (uri.scheme == "file" && uri.path != null) {
+                    val f = File(uri.path!!)
+                    if (f.exists()) {
+                        loadedCustom = android.graphics.BitmapFactory.decodeFile(f.absolutePath)
+                    }
+                } else {
+                    context.contentResolver.openInputStream(uri)?.use { stream ->
+                        loadedCustom = android.graphics.BitmapFactory.decodeStream(stream)
+                    }
                 }
             } catch (e: Exception) {
                 e.printStackTrace()
@@ -147,8 +153,8 @@ object TeamCrestHelper {
             val dstRect = android.graphics.RectF(cx - radius, cy - radius, cx + radius, cy + radius)
             canvas.drawBitmap(bmp, srcRect, dstRect, p)
             canvas.restoreToCount(saveCount)
+            bmp.recycle()
 
-            // Border
             p.style = android.graphics.Paint.Style.STROKE
             p.strokeWidth = radius * 0.12f
             p.color = try { android.graphics.Color.parseColor(team.borderColorHex) } catch (e: Exception) { android.graphics.Color.WHITE }

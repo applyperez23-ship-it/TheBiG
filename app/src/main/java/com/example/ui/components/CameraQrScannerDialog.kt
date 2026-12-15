@@ -17,6 +17,7 @@ import androidx.camera.core.ImageProxy
 import androidx.camera.core.Preview
 import androidx.camera.lifecycle.ProcessCameraProvider
 import androidx.camera.view.PreviewView
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
@@ -52,13 +53,17 @@ import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -80,6 +85,7 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.core.content.ContextCompat
 import com.example.util.ImageEnhancer
+import com.example.util.TheBiGBackupHelper
 import com.google.zxing.BarcodeFormat
 import com.google.zxing.BinaryBitmap
 import com.google.zxing.DecodeHintType
@@ -93,7 +99,8 @@ import kotlinx.coroutines.withContext
 import java.util.concurrent.Executors
 
 /**
- * Native CameraX Live QR Code Scanner Modal with fast ROI decoding and Gallery image QR reader.
+ * Native CameraX Live QR Code Scanner Modal with fast ROI decoding,
+ * Gallery image QR reader, and automatic multi-part TBCHUNK QR assembly.
  */
 @Composable
 fun CameraQrScannerDialog(
@@ -103,6 +110,42 @@ fun CameraQrScannerDialog(
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
     val scope = rememberCoroutineScope()
+
+    val collectedChunks = remember { mutableStateMapOf<Int, String>() }
+    var expectedTotalChunks by remember { mutableIntStateOf(0) }
+    var isCompleted by remember { mutableStateOf(false) }
+
+    fun handleDecodedRawQr(rawText: String) {
+        if (isCompleted) return
+        val chunk = TheBiGBackupHelper.parseQrChunk(rawText)
+        if (chunk != null) {
+            val (idx, total, payload) = chunk
+            if (expectedTotalChunks != total) {
+                collectedChunks.clear()
+                expectedTotalChunks = total
+            }
+            if (!collectedChunks.containsKey(idx)) {
+                collectedChunks[idx] = payload
+                Toast.makeText(
+                    context,
+                    "QR parte ${collectedChunks.size} de $total capturada",
+                    Toast.LENGTH_SHORT
+                ).show()
+            }
+            if (collectedChunks.size == total) {
+                isCompleted = true
+                val assembled = (1..total).joinToString("") { collectedChunks[it].orEmpty() }
+                val decompressed = TheBiGBackupHelper.decompressQrPayload(assembled) ?: assembled
+                onQrScanned(decompressed)
+            }
+            return
+        }
+
+        // Single-QR payload (compressed TBGZ:, JSON, or TBWIFI: pairing)
+        isCompleted = true
+        val decoded = TheBiGBackupHelper.decompressQrPayload(rawText) ?: rawText
+        onQrScanned(decoded)
+    }
 
     var hasCameraPermission by remember {
         mutableStateOf(
@@ -126,7 +169,7 @@ fun CameraQrScannerDialog(
             scope.launch {
                 val decodedText = decodeQrFromGalleryUri(context, uri)
                 if (decodedText != null) {
-                    onQrScanned(decodedText)
+                    handleDecodedRawQr(decodedText)
                 } else {
                     Toast.makeText(context, "No se detectó ningún código QR válido en la imagen.", Toast.LENGTH_LONG).show()
                 }
@@ -160,7 +203,8 @@ fun CameraQrScannerDialog(
                     CameraPreviewView(
                         context = context,
                         lifecycleOwner = lifecycleOwner,
-                        onQrScanned = onQrScanned
+                        isCompleted = isCompleted,
+                        onQrFrameDecoded = { raw -> handleDecodedRawQr(raw) }
                     )
                     QrScannerReticleOverlay()
                 } else {
@@ -247,7 +291,7 @@ fun CameraQrScannerDialog(
                     }
                 }
 
-                // Bottom Controls: Gallery QR Scan Button + Status Bar
+                // Bottom Controls: Multi-part QR Progress + Gallery QR Scan Button + Status Bar
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -256,6 +300,49 @@ fun CameraQrScannerDialog(
                     verticalArrangement = Arrangement.spacedBy(10.dp),
                     horizontalAlignment = Alignment.CenterHorizontally
                 ) {
+                    AnimatedVisibility(visible = expectedTotalChunks > 1) {
+                        Card(
+                            modifier = Modifier.fillMaxWidth(),
+                            shape = RoundedCornerShape(14.dp),
+                            colors = CardDefaults.cardColors(containerColor = Color(0xFF064E3B).copy(alpha = 0.94f))
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(12.dp),
+                                verticalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text(
+                                        text = "Escaneando QR múltiple: ${collectedChunks.size} / $expectedTotalChunks",
+                                        color = Color.White,
+                                        fontWeight = FontWeight.Bold,
+                                        fontSize = 12.sp
+                                    )
+                                    TextButton(
+                                        onClick = {
+                                            collectedChunks.clear()
+                                            expectedTotalChunks = 0
+                                        }
+                                    ) {
+                                        Text("Reiniciar", color = Color(0xFF6EE7B7), fontSize = 11.sp)
+                                    }
+                                }
+                                LinearProgressIndicator(
+                                    progress = (collectedChunks.size.toFloat() / expectedTotalChunks.coerceAtLeast(1).toFloat()).coerceIn(0f, 1f),
+                                    color = Color(0xFF34D399),
+                                    trackColor = Color.White.copy(alpha = 0.2f),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .height(6.dp)
+                                        .clip(RoundedCornerShape(3.dp))
+                                )
+                            }
+                        }
+                    }
+
                     Button(
                         onClick = {
                             galleryQrLauncher.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
@@ -295,7 +382,7 @@ fun CameraQrScannerDialog(
                             Spacer(modifier = Modifier.width(12.dp))
                             Column {
                                 Text(
-                                    text = if (isOnline) "Escaneo Instantáneo" else "Modo Fuera de Línea",
+                                    text = if (isOnline) "Escaneo Instantáneo (Simple y Múltiple)" else "Modo Fuera de Línea",
                                     fontWeight = FontWeight.Bold,
                                     color = Color.White,
                                     fontSize = 13.sp
@@ -340,10 +427,11 @@ private suspend fun decodeQrFromGalleryUri(context: Context, uri: Uri): String? 
 private fun CameraPreviewView(
     context: Context,
     lifecycleOwner: androidx.lifecycle.LifecycleOwner,
-    onQrScanned: (String) -> Unit
+    isCompleted: Boolean,
+    onQrFrameDecoded: (String) -> Unit
 ) {
     val cameraExecutor = remember { Executors.newSingleThreadExecutor() }
-    var hasScanned by remember { mutableStateOf(false) }
+    var lastDecodedFrame by remember { mutableStateOf<String?>(null) }
 
     DisposableEffect(Unit) {
         onDispose {
@@ -375,10 +463,10 @@ private fun CameraPreviewView(
                     .build()
 
                 imageAnalysis.setAnalyzer(cameraExecutor, QrCodeAnalyzer { result ->
-                    if (!hasScanned) {
-                        hasScanned = true
+                    if (!isCompleted && result != lastDecodedFrame) {
+                        lastDecodedFrame = result
                         ContextCompat.getMainExecutor(context).execute {
-                            onQrScanned(result)
+                            onQrFrameDecoded(result)
                         }
                     }
                 })
@@ -426,7 +514,6 @@ private class QrCodeAnalyzer(
                 val data = ByteArray(buffer.remaining())
                 buffer.get(data)
 
-                // Crop to central 75% square for faster, cleaner QR detection
                 val cropSize = (minOf(width, height) * 0.78f).toInt().coerceAtLeast(128)
                 val cropLeft = ((width - cropSize) / 2).coerceAtLeast(0)
                 val cropTop = ((height - cropSize) / 2).coerceAtLeast(0)
@@ -441,7 +528,6 @@ private class QrCodeAnalyzer(
                         onQrScanned(text)
                     }
                 } catch (_: Exception) {
-                    // Fallback full-frame attempt if centered crop misses edge codes
                     try {
                         val fullSource = PlanarYUVLuminanceSource(
                             data, rowStride, height, 0, 0, width, height, false
@@ -501,4 +587,3 @@ private fun checkIsOnline(context: Context): Boolean {
     val capabilities = connectivityManager.getNetworkCapabilities(network) ?: return false
     return capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
 }
-

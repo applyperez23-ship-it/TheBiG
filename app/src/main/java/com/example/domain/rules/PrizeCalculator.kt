@@ -3,6 +3,7 @@ package com.example.domain.rules
 import com.example.data.local.entity.MatchEvent
 import com.example.data.local.entity.Player
 import com.example.data.local.entity.Tournament
+import com.example.data.local.entity.TournamentPlayerPayment
 import com.example.data.local.entity.TournamentTeamCrossRef
 
 data class TeamQuotaInfo(
@@ -57,54 +58,94 @@ object PrizeCalculator {
         tournament: Tournament,
         crossRefs: List<TournamentTeamCrossRef>,
         events: List<MatchEvent> = emptyList(),
-        players: List<Player> = emptyList()
+        players: List<Player> = emptyList(),
+        playerPayments: List<TournamentPlayerPayment> = emptyList()
     ): TournamentFinancialSummary {
-        val enrolledCount = crossRefs.size
-        val paidCount = crossRefs.count { it.feePaid }
-        val pendingCount = enrolledCount - paidCount
+        val activeRefs = crossRefs.filter { !it.isWithdrawn }
+        val enrolledCount = activeRefs.size
+        val squadQuota = tournament.playersPerTeam.coerceAtLeast(1)
+        val playersByTeam = players.groupBy { it.teamId }
+        val paymentByPlayer = playerPayments.associate { it.playerId to it.feePaid }
+
+        if (!tournament.financesEnabled) {
+            return TournamentFinancialSummary(
+                entryFee = 0.0,
+                feePerPlayer = 0.0,
+                enrolledTeamsCount = enrolledCount,
+                paidTeamsCount = 0,
+                pendingTeamsCount = enrolledCount,
+                totalRosterPlayers = players.count { p -> activeRefs.any { it.teamId == p.teamId } },
+                averageFeePerPlayer = 0.0,
+                teamQuotas = emptyMap(),
+                estimatedRevenue = 0.0,
+                actualRevenue = 0.0,
+                pendingRevenue = 0.0,
+                prizes = emptyList(),
+                totalPrizesAllocated = 0.0,
+                estimatedNetBalance = 0.0,
+                actualNetBalance = 0.0
+            )
+        }
 
         val feePerTeam = tournament.totalTeamFee
-        val feePerPlayer = tournament.feePerPlayer
-
         val estimatedRev = roundToTen(enrolledCount * feePerTeam)
-        val actualRev = roundToTen(paidCount * feePerTeam)
-        val pendingRev = roundToTen(pendingCount * feePerTeam)
 
-        // Group players by team to automate roster-based calculations
-        val playersByTeam = players.groupBy { it.teamId }
-        val teamQuotasMap = crossRefs.associate { cr ->
-            val teamPlayers = playersByTeam[cr.teamId] ?: emptyList()
+        var paidTeamsCount = 0
+        var actualRevRaw = 0.0
+        val teamQuotasMap = activeRefs.associate { cr ->
+            val teamPlayers = playersByTeam[cr.teamId].orEmpty()
             val rCount = teamPlayers.size
+            val teamPaidPlayersCount = teamPlayers.count { paymentByPlayer[it.id] == true }
             val effectivePerPlayer = if (tournament.financialModel == "BY_PLAYER") {
                 tournament.entryFee
             } else if (rCount > 0) {
                 feePerTeam / rCount
-            } else if (tournament.playersPerTeam > 0) {
-                feePerTeam / tournament.playersPerTeam
             } else {
-                0.0
+                feePerTeam / squadQuota
             }
+
+            val teamCollected = if (tournament.financialModel == "BY_PLAYER") {
+                val cappedPaidPlayers = teamPaidPlayersCount.coerceAtMost(squadQuota)
+                if (cr.feePaid && teamPaidPlayersCount == 0 && rCount == 0) {
+                    feePerTeam
+                } else {
+                    cappedPaidPlayers * tournament.entryFee
+                }
+            } else {
+                when {
+                    cr.feePaid -> feePerTeam
+                    rCount > 0 && teamPaidPlayersCount > 0 ->
+                        (teamPaidPlayersCount.toDouble() / rCount.toDouble()) * feePerTeam
+                    else -> 0.0
+                }
+            }.coerceIn(0.0, feePerTeam)
+
+            val isFullyPaid = cr.feePaid || (feePerTeam > 0.0 && teamCollected >= feePerTeam - 0.01)
+            if (isFullyPaid) paidTeamsCount++
+            actualRevRaw += teamCollected
+
             cr.teamId to TeamQuotaInfo(
                 teamId = cr.teamId,
                 rosterCount = rCount,
                 feePerPlayer = roundToTen(effectivePerPlayer),
                 totalTeamFee = roundToTen(feePerTeam),
-                feePaid = cr.feePaid
+                feePaid = isFullyPaid
             )
         }
 
-        val totalRoster = players.count { p -> crossRefs.any { it.teamId == p.teamId } }
+        val actualRev = actualRevRaw.coerceIn(0.0, estimatedRev)
+        val pendingRev = (estimatedRev - actualRev).coerceAtLeast(0.0)
+        val pendingCount = (enrolledCount - paidTeamsCount).coerceAtLeast(0)
+
+        val totalRoster = players.count { p -> activeRefs.any { it.teamId == p.teamId } }
         val avgFeePerPlayer = if (tournament.financialModel == "BY_PLAYER") {
             roundToTen(tournament.entryFee)
         } else if (totalRoster > 0) {
             roundToTen(estimatedRev / totalRoster)
-        } else if (tournament.playersPerTeam > 0) {
-            roundToTen(feePerTeam / tournament.playersPerTeam)
         } else {
-            0.0
+            roundToTen(feePerTeam / squadQuota)
         }
 
-        // Sanctions Pool calculation
         val yellowCount = events.count { it.eventType == "YELLOW_CARD" }
         val redCount = events.count { it.eventType == "RED_CARD" }
         val yellowFineTotal = roundToTen(yellowCount * tournament.yellowCardFine)
@@ -162,13 +203,13 @@ object PrizeCalculator {
 
         val totalPrizes = roundToTen(prizeList.sumOf { it.amount })
         val estimatedNet = roundToTen(estimatedRev + sanctionsPoolTotal - totalPrizes)
-        val actualNet = roundToTen(actualRev + sanctionsPoolTotal - totalPrizes)
+        val actualNet = actualRev + sanctionsPoolTotal - totalPrizes
 
         return TournamentFinancialSummary(
             entryFee = roundToTen(tournament.entryFee),
             feePerPlayer = avgFeePerPlayer,
             enrolledTeamsCount = enrolledCount,
-            paidTeamsCount = paidCount,
+            paidTeamsCount = paidTeamsCount,
             pendingTeamsCount = pendingCount,
             totalRosterPlayers = totalRoster,
             averageFeePerPlayer = avgFeePerPlayer,
@@ -199,8 +240,6 @@ object PrizeCalculator {
     /**
      * Rebalances percentages dynamically enforcing hierarchy:
      * Campeón >= Subcampeón >= Resto.
-     * When adjusting secondary categories (Goleador, Mejor Portero), Campeón and Subcampeón
-     * remain fixed and are NOT altered.
      */
     fun rebalanceHierarchicalPercentages(
         changedCategory: PrizeCategory,
@@ -213,12 +252,10 @@ object PrizeCalculator {
         when (changedCategory) {
             PrizeCategory.CHAMPION -> {
                 result[PrizeCategory.CHAMPION] = clampedVal
-                // Ensure Subcampeón does not exceed Campeón
                 val currentRu = result[PrizeCategory.RUNNER_UP] ?: 25f
                 if (currentRu > clampedVal) {
                     result[PrizeCategory.RUNNER_UP] = clampedVal
                 }
-                // Distribute remaining budget among others
                 val locked = (result[PrizeCategory.CHAMPION] ?: 0f) + (result[PrizeCategory.RUNNER_UP] ?: 0f)
                 val remaining = (100f - locked).coerceAtLeast(0f)
                 val secondaries = listOf(PrizeCategory.TOP_SCORER, PrizeCategory.BEST_GK)
@@ -235,7 +272,6 @@ object PrizeCalculator {
             }
             PrizeCategory.RUNNER_UP -> {
                 val champVal = result[PrizeCategory.CHAMPION] ?: 50f
-                // Subcampeón cannot exceed Campeón
                 val ruVal = clampedVal.coerceAtMost(champVal)
                 result[PrizeCategory.RUNNER_UP] = ruVal
                 val locked = champVal + ruVal
@@ -253,20 +289,17 @@ object PrizeCalculator {
                 }
             }
             PrizeCategory.TOP_SCORER, PrizeCategory.BEST_GK -> {
-                // Secondary slider: Campeón and Subcampeón remain locked!
                 val champVal = result[PrizeCategory.CHAMPION] ?: 50f
                 val ruVal = result[PrizeCategory.RUNNER_UP] ?: 25f
                 val budgetForSecondaries = (100f - (champVal + ruVal)).coerceAtLeast(0f)
                 val otherSecondary = if (changedCategory == PrizeCategory.TOP_SCORER) PrizeCategory.BEST_GK else PrizeCategory.TOP_SCORER
 
-                // Clamped so secondary cannot exceed Subcampeón or available budget
                 val finalChanged = clampedVal.coerceIn(0f, budgetForSecondaries.coerceAtMost(ruVal))
                 result[changedCategory] = finalChanged
                 result[otherSecondary] = (budgetForSecondaries - finalChanged).coerceAtLeast(0f)
             }
         }
 
-        // Final normalization to ensure strict 100.0% sum
         val sum = result.values.sum()
         if (Math.abs(sum - 100f) > 0.01f) {
             val lastKey = PrizeCategory.BEST_GK

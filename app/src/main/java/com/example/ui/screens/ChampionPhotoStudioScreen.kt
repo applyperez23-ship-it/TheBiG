@@ -107,7 +107,6 @@ import com.example.util.ChampionStudioHelper
 import com.example.util.GraphicCardGenerator
 import com.example.util.TeamCrestHelper
 import com.example.util.TeamCrestView
-import com.example.util.TeamJerseyView
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -157,6 +156,8 @@ fun ChampionPhotoStudioScreen(
     var crestTransform by remember { mutableStateOf(ElementTransform(0f, -0.26f, 1f)) }
     var titleTransform by remember { mutableStateOf(ElementTransform(0f, -0.02f, 1f)) }
     var rosterTransform by remember { mutableStateOf(ElementTransform(0f, 0.25f, 1f)) }
+    var showTitleBg by remember { mutableStateOf(true) }
+    var showRosterBg by remember { mutableStateOf(true) }
 
     LaunchedEffect(championTeam.id, teamPlayers) {
         players = if (teamPlayers.isNotEmpty()) {
@@ -208,7 +209,9 @@ fun ChampionPhotoStudioScreen(
                         bgTransform = bgTransform,
                         crestTransform = crestTransform,
                         titleTransform = titleTransform,
-                        rosterTransform = rosterTransform
+                        rosterTransform = rosterTransform,
+                        showTitleBg = showTitleBg,
+                        showRosterBg = showRosterBg
                     )
                 } else {
                     GraphicCardGenerator.generateChampionFrameBitmap(
@@ -280,9 +283,7 @@ fun ChampionPhotoStudioScreen(
                         .padding(12.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    TeamJerseyView(team = championTeam, isGoalkeeper = false, dorsal = 10, size = 46.dp)
-                    Spacer(modifier = Modifier.width(10.dp))
-                    TeamCrestView(team = championTeam, size = 42.dp)
+                    TeamCrestView(team = championTeam, size = 46.dp)
                     Spacer(modifier = Modifier.width(12.dp))
                     Column(modifier = Modifier.weight(1f)) {
                         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -510,6 +511,24 @@ fun ChampionPhotoStudioScreen(
                                 modifier = Modifier.weight(1f)
                             )
                         }
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            FilterChip(
+                                selected = showTitleBg,
+                                onClick = { showTitleBg = !showTitleBg },
+                                label = { Text(if (showTitleBg) "Fondo Título: SÍ" else "Fondo Título: NO", fontSize = 10.sp, maxLines = 1) },
+                                modifier = Modifier.weight(1f)
+                            )
+                            FilterChip(
+                                selected = showRosterBg,
+                                onClick = { showRosterBg = !showRosterBg },
+                                label = { Text(if (showRosterBg) "Fondo Plantilla: SÍ" else "Fondo Plantilla: NO", fontSize = 10.sp, maxLines = 1) },
+                                modifier = Modifier.weight(1f)
+                            )
+                        }
                     }
                 }
             }
@@ -606,7 +625,7 @@ fun ChampionPhotoStudioScreen(
                             }
                         }
 
-                        // Layer 2: Draggable & Resizable Crest + Jersey Badge
+                        // Layer 2: Draggable & Resizable Crest ONLY (no jersey overlap)
                         FreeCanvasDraggableItem(
                             elementKey = FreeCanvasElement.CREST,
                             transform = crestTransform,
@@ -615,13 +634,8 @@ fun ChampionPhotoStudioScreen(
                             onSelect = { selectedElement = FreeCanvasElement.CREST },
                             onUpdate = { crestTransform = it }
                         ) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                modifier = Modifier.padding(6.dp)
-                            ) {
-                                TeamCrestView(team = championTeam, size = 62.dp)
-                                TeamJerseyView(team = championTeam, isGoalkeeper = false, dorsal = 10, size = 54.dp)
+                            Box(modifier = Modifier.padding(6.dp), contentAlignment = Alignment.Center) {
+                                TeamCrestView(team = championTeam, size = 68.dp)
                             }
                         }
 
@@ -636,8 +650,8 @@ fun ChampionPhotoStudioScreen(
                         ) {
                             Surface(
                                 shape = RoundedCornerShape(12.dp),
-                                color = Color(0xFF090D16).copy(alpha = 0.72f),
-                                border = BorderStroke(1.dp, teamPrimaryColor)
+                                color = if (showTitleBg) Color(0xFF090D16).copy(alpha = 0.72f) else Color.Transparent,
+                                border = if (showTitleBg) BorderStroke(1.dp, teamPrimaryColor) else null
                             ) {
                                 Column(
                                     modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp),
@@ -663,7 +677,7 @@ fun ChampionPhotoStudioScreen(
                             }
                         }
 
-                        // Layer 4: Draggable & Resizable Squad Roster
+                        // Layer 4: Draggable & Resizable Squad Roster (ALL players)
                         FreeCanvasDraggableItem(
                             elementKey = FreeCanvasElement.ROSTER,
                             transform = rosterTransform,
@@ -674,8 +688,8 @@ fun ChampionPhotoStudioScreen(
                         ) {
                             Surface(
                                 shape = RoundedCornerShape(12.dp),
-                                color = Color(0xFF090D16).copy(alpha = 0.78f),
-                                border = BorderStroke(1.dp, Color.White.copy(alpha = 0.25f))
+                                color = if (showRosterBg) Color(0xFF090D16).copy(alpha = 0.78f) else Color.Transparent,
+                                border = if (showRosterBg) BorderStroke(1.dp, Color.White.copy(alpha = 0.25f)) else null
                             ) {
                                 CompactTwoColumnRoster(players = players, modifier = Modifier.padding(10.dp))
                             }
@@ -683,12 +697,12 @@ fun ChampionPhotoStudioScreen(
 
                         Text(
                             text = "TheBiG • ${ChampionAwardInfo.getCurrentMonthYearSpanish()}",
-                            fontSize = 10.sp,
-                            fontWeight = FontWeight.Bold,
-                            color = Color(0xFFF59E0B),
+                            fontSize = 8.5.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = Color.White.copy(alpha = 0.55f),
                             modifier = Modifier
-                                .align(Alignment.BottomCenter)
-                                .padding(bottom = 8.dp)
+                                .align(Alignment.BottomEnd)
+                                .padding(end = 10.dp, bottom = 6.dp)
                         )
                     }
                 }
@@ -768,13 +782,7 @@ private fun CenteredChampionPreview(
                     TeamCrestView(team = team, size = 34.dp)
                 }
             } else {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(12.dp)
-                ) {
-                    TeamCrestView(team = team, size = 76.dp)
-                    TeamJerseyView(team = team, isGoalkeeper = false, dorsal = 10, size = 66.dp)
-                }
+                TeamCrestView(team = team, size = 84.dp)
             }
         }
 
@@ -791,12 +799,15 @@ private fun CenteredChampionPreview(
             CompactTwoColumnRoster(players = players)
         }
 
-        Text(
-            text = "TheBiG • ${ChampionAwardInfo.getCurrentMonthYearSpanish()}",
-            fontSize = 10.sp,
-            fontWeight = FontWeight.Bold,
-            color = Color(0xFFF59E0B)
-        )
+        Box(modifier = Modifier.fillMaxWidth()) {
+            Text(
+                text = "TheBiG • ${ChampionAwardInfo.getCurrentMonthYearSpanish()}",
+                fontSize = 8.5.sp,
+                fontWeight = FontWeight.SemiBold,
+                color = Color.White.copy(alpha = 0.55f),
+                modifier = Modifier.align(Alignment.CenterEnd)
+            )
+        }
     }
 }
 
@@ -858,13 +869,7 @@ private fun SplitChampionPreview(
                             .border(2.dp, accentColor, RoundedCornerShape(14.dp))
                     )
                 } else {
-                    Column(
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        TeamCrestView(team = team, size = 76.dp)
-                        TeamJerseyView(team = team, isGoalkeeper = false, dorsal = 10, size = 60.dp)
-                    }
+                    TeamCrestView(team = team, size = 88.dp)
                 }
             }
 
@@ -883,11 +888,13 @@ private fun SplitChampionPreview(
                     overflow = TextOverflow.Ellipsis
                 )
                 Text("PLANTILLA CAMPEONA", fontSize = 9.sp, fontWeight = FontWeight.Bold, color = Color.White)
-                Spacer(modifier = Modifier.height(6.dp))
-                players.take(10).forEach { p ->
+                Spacer(modifier = Modifier.height(4.dp))
+                val compactFont = if (players.size > 14) 7.5.sp else 9.sp
+                players.forEach { p ->
                     Text(
                         text = "#${p.dorsal} ${p.name}${if (p.isCaptain) " (C)" else ""}",
-                        fontSize = 9.sp,
+                        fontSize = compactFont,
+                        lineHeight = if (players.size > 14) 9.sp else 11.sp,
                         fontWeight = if (p.isCaptain) FontWeight.Bold else FontWeight.Normal,
                         color = if (p.isCaptain) Color(0xFFF59E0B) else Color(0xFFF8FAFC),
                         maxLines = 1,
@@ -899,27 +906,29 @@ private fun SplitChampionPreview(
 
         Text(
             text = "TheBiG • ${ChampionAwardInfo.getCurrentMonthYearSpanish()}",
-            fontSize = 10.sp,
-            fontWeight = FontWeight.Bold,
-            color = Color(0xFFF59E0B),
-            modifier = Modifier.align(Alignment.CenterHorizontally)
+            fontSize = 8.5.sp,
+            fontWeight = FontWeight.SemiBold,
+            color = Color.White.copy(alpha = 0.55f),
+            modifier = Modifier.align(Alignment.End)
         )
     }
 }
 
 @Composable
 private fun CompactTwoColumnRoster(players: List<Player>, modifier: Modifier = Modifier) {
-    val shown = players.take(10)
+    val shown = players
     val half = (shown.size + 1) / 2
+    val fontSize = if (shown.size > 14) 7.5.sp else 9.sp
     Row(
-        modifier = modifier.fillMaxWidth(0.9f),
-        horizontalArrangement = Arrangement.spacedBy(12.dp)
+        modifier = modifier.fillMaxWidth(0.92f),
+        horizontalArrangement = Arrangement.spacedBy(10.dp)
     ) {
-        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(1.dp)) {
             shown.take(half).forEach { p ->
                 Text(
                     text = "#${p.dorsal} ${p.name}${if (p.isCaptain) " (C)" else ""}",
-                    fontSize = 9.sp,
+                    fontSize = fontSize,
+                    lineHeight = if (shown.size > 14) 9.sp else 11.sp,
                     fontWeight = if (p.isCaptain) FontWeight.Bold else FontWeight.Normal,
                     color = if (p.isCaptain) Color(0xFFF59E0B) else Color(0xFFF8FAFC),
                     maxLines = 1,
@@ -927,11 +936,12 @@ private fun CompactTwoColumnRoster(players: List<Player>, modifier: Modifier = M
                 )
             }
         }
-        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(1.dp)) {
             shown.drop(half).forEach { p ->
                 Text(
                     text = "#${p.dorsal} ${p.name}${if (p.isCaptain) " (C)" else ""}",
-                    fontSize = 9.sp,
+                    fontSize = fontSize,
+                    lineHeight = if (shown.size > 14) 9.sp else 11.sp,
                     fontWeight = if (p.isCaptain) FontWeight.Bold else FontWeight.Normal,
                     color = if (p.isCaptain) Color(0xFFF59E0B) else Color(0xFFF8FAFC),
                     maxLines = 1,
@@ -1012,7 +1022,9 @@ private fun renderFreeCanvasChampionBitmap(
     bgTransform: ElementTransform,
     crestTransform: ElementTransform,
     titleTransform: ElementTransform,
-    rosterTransform: ElementTransform
+    rosterTransform: ElementTransform,
+    showTitleBg: Boolean,
+    showRosterBg: Boolean
 ): Bitmap {
     val size = 1080
     val bitmap = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
@@ -1067,7 +1079,6 @@ private fun renderFreeCanvasChampionBitmap(
         canvas.drawRect(0f, 0f, size.toFloat(), size.toFloat(), scrim)
     }
 
-    // Border frame
     val borderP = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.STROKE
         strokeWidth = 10f
@@ -1075,30 +1086,30 @@ private fun renderFreeCanvasChampionBitmap(
     }
     canvas.drawRoundRect(RectF(24f, 24f, 1056f, 1056f), 28f, 28f, borderP)
 
-    // Crest element
     val crestCx = size / 2f + crestTransform.offsetXRatio * size
     val crestCy = size / 2f + crestTransform.offsetYRatio * size
     TeamCrestHelper.drawTeamShieldOnAndroidCanvas(
         canvas = canvas,
         cx = crestCx,
         cy = crestCy,
-        radius = 84f * crestTransform.scale,
+        radius = 86f * crestTransform.scale,
         team = championTeam,
         context = context
     )
 
-    // Title block
+    val boxPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = AndroidColor.argb(185, 9, 13, 22) }
+
     val titleCx = size / 2f + titleTransform.offsetXRatio * size
     val titleCy = size / 2f + titleTransform.offsetYRatio * size
     canvas.save()
     canvas.translate(titleCx, titleCy)
     canvas.scale(titleTransform.scale, titleTransform.scale)
-    val boxPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = AndroidColor.argb(185, 9, 13, 22) }
-    val titleRect = RectF(-340f, -68f, 340f, 68f)
-    canvas.drawRoundRect(titleRect, 20f, 20f, boxPaint)
-    borderP.strokeWidth = 3f
-    canvas.drawRoundRect(titleRect, 20f, 20f, borderP)
-
+    if (showTitleBg) {
+        val titleRect = RectF(-340f, -68f, 340f, 68f)
+        canvas.drawRoundRect(titleRect, 20f, 20f, boxPaint)
+        borderP.strokeWidth = 3f
+        canvas.drawRoundRect(titleRect, 20f, 20f, borderP)
+    }
     val tPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         textAlign = Paint.Align.CENTER
         typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
@@ -1111,37 +1122,41 @@ private fun renderFreeCanvasChampionBitmap(
     canvas.drawText(championTeam.name.uppercase().take(22), 0f, 36f, tPaint)
     canvas.restore()
 
-    // Roster block
     val rosterCx = size / 2f + rosterTransform.offsetXRatio * size
     val rosterCy = size / 2f + rosterTransform.offsetYRatio * size
     canvas.save()
     canvas.translate(rosterCx, rosterCy)
     canvas.scale(rosterTransform.scale, rosterTransform.scale)
-    val rosterRect = RectF(-420f, -130f, 420f, 130f)
-    canvas.drawRoundRect(rosterRect, 20f, 20f, boxPaint)
+    val shown = players
+    val half = (shown.size + 1) / 2
+    val rowStep = if (half > 7) 26f else 36f
+    val boxHalfH = (half * rowStep * 0.55f + 36f).coerceAtLeast(110f)
+    if (showRosterBg) {
+        val rosterRect = RectF(-420f, -boxHalfH, 420f, boxHalfH)
+        canvas.drawRoundRect(rosterRect, 20f, 20f, boxPaint)
+    }
     val pPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        textSize = 21f
+        textSize = if (half > 7) 17f else 21f
         textAlign = Paint.Align.LEFT
     }
-    val shown = players.take(10)
-    val half = (shown.size + 1) / 2
+    val startY = -((half - 1) * rowStep) / 2f + 6f
     shown.forEachIndexed { idx, player ->
         val x = if (idx < half) -390f else 20f
-        val y = -80f + (if (idx < half) idx else idx - half) * 42f
+        val y = startY + (if (idx < half) idx else idx - half) * rowStep
         pPaint.color = if (player.isCaptain) AndroidColor.parseColor("#F59E0B") else AndroidColor.WHITE
         pPaint.typeface = Typeface.create(Typeface.DEFAULT, if (player.isCaptain) Typeface.BOLD else Typeface.NORMAL)
         canvas.drawText("#${player.dorsal} ${player.name.take(18)}${if (player.isCaptain) " (C)" else ""}", x, y, pPaint)
     }
     canvas.restore()
 
-    // Watermark
+    // Discreet corner watermark
     val wPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        textAlign = Paint.Align.CENTER
-        color = AndroidColor.parseColor("#F59E0B")
-        textSize = 24f
+        textAlign = Paint.Align.RIGHT
+        color = AndroidColor.argb(150, 248, 250, 252)
+        textSize = 18f
         typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
     }
-    canvas.drawText("TheBiG • ${ChampionAwardInfo.getCurrentMonthYearSpanish()}", 540f, 1024f, wPaint)
+    canvas.drawText("TheBiG • ${ChampionAwardInfo.getCurrentMonthYearSpanish()}", 1024f, 1024f, wPaint)
 
     return bitmap
 }

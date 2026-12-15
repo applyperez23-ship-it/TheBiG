@@ -134,6 +134,7 @@ fun TacticalPitchScreen(
     inTournament: Boolean = false,
     playerRatings: Map<Long, Int> = emptyMap(),
     teamTitlesCount: Int = 0,
+    onUpdatePlayerPhoto: (Player, String) -> Unit = { _, _ -> },
     onBack: () -> Unit
 ) {
     BackHandler { onBack() }
@@ -659,16 +660,48 @@ fun TacticalPitchScreen(
                         drawRect(lineColor, Offset(boxLeft, margin), Size(boxW, boxH), style = stroke)
                         drawRect(lineColor, Offset(boxLeft, h - margin - boxH), Size(boxW, boxH), style = stroke)
 
+                        // Penalty arcs
+                        val arcSize = Size(w * 0.22f, h * 0.08f)
+                        drawArc(
+                            color = lineColor,
+                            startAngle = 20f,
+                            sweepAngle = 140f,
+                            useCenter = false,
+                            topLeft = Offset((w - arcSize.width) / 2f, margin + boxH - arcSize.height * 0.45f),
+                            size = arcSize,
+                            style = stroke
+                        )
+                        drawArc(
+                            color = lineColor,
+                            startAngle = 200f,
+                            sweepAngle = 140f,
+                            useCenter = false,
+                            topLeft = Offset((w - arcSize.width) / 2f, h - margin - boxH - arcSize.height * 0.55f),
+                            size = arcSize,
+                            style = stroke
+                        )
+
                         val goalBoxW = w * 0.28f
                         val goalBoxH = h * 0.06f
                         val goalBoxLeft = (w - goalBoxW) / 2f
                         drawRect(lineColor, Offset(goalBoxLeft, margin), Size(goalBoxW, goalBoxH), style = stroke)
                         drawRect(lineColor, Offset(goalBoxLeft, h - margin - goalBoxH), Size(goalBoxW, goalBoxH), style = stroke)
 
+                        // Crisp white goal nets with crosshatch mesh at top & bottom
                         val netW = w * 0.26f
-                        val netH = 10.dp.toPx()
-                        drawRect(Color.White.copy(alpha = 0.55f), Offset((w - netW) / 2f, margin - netH), Size(netW, netH), style = stroke)
-                        drawRect(Color.White.copy(alpha = 0.55f), Offset((w - netW) / 2f, h - margin), Size(netW, netH), style = stroke)
+                        val netH = 11.dp.toPx()
+                        val netLeft = (w - netW) / 2f
+                        val netStroke = Stroke(width = 1.8.dp.toPx())
+                        val meshStrokeW = 1.dp.toPx()
+                        drawRect(Color.White.copy(alpha = 0.85f), Offset(netLeft, margin - netH), Size(netW, netH), style = netStroke)
+                        drawRect(Color.White.copy(alpha = 0.85f), Offset(netLeft, h - margin), Size(netW, netH), style = netStroke)
+                        for (i in 1..6) {
+                            val gx = netLeft + (netW * i / 7f)
+                            drawLine(Color.White.copy(alpha = 0.45f), Offset(gx, margin - netH), Offset(gx, margin), strokeWidth = meshStrokeW)
+                            drawLine(Color.White.copy(alpha = 0.45f), Offset(gx, h - margin), Offset(gx, h - margin + netH), strokeWidth = meshStrokeW)
+                        }
+                        drawLine(Color.White.copy(alpha = 0.45f), Offset(netLeft, margin - netH / 2f), Offset(netLeft + netW, margin - netH / 2f), strokeWidth = meshStrokeW)
+                        drawLine(Color.White.copy(alpha = 0.45f), Offset(netLeft, h - margin + netH / 2f), Offset(netLeft + netW, h - margin + netH / 2f), strokeWidth = meshStrokeW)
                     }
 
                     // Player Cards & Smooth 2D Soccer Ball Overlay
@@ -902,15 +935,20 @@ fun TacticalPitchScreen(
         }
 
         playerForStatsPopup?.let { p ->
-            val ratingPct = playerRatings[p.id] ?: (84 + ((p.dorsal * 3) % 15))
+            val currentPlayer = players.firstOrNull { it.id == p.id } ?: p
+            val ratingPct = playerRatings[currentPlayer.id] ?: (84 + ((currentPlayer.dorsal * 3) % 15))
             PlayerStatsPopupDialog(
-                player = p,
+                player = currentPlayer,
                 team = team,
-                isStarter = starters.any { it.id == p.id },
+                isStarter = starters.any { it.id == currentPlayer.id },
                 ratingPct = ratingPct,
                 onDismiss = { playerForStatsPopup = null },
+                onUpdatePhoto = { newUri ->
+                    onUpdatePlayerPhoto(currentPlayer, newUri)
+                    playerForStatsPopup = currentPlayer.copy(photoUri = newUri)
+                },
                 onSwap = {
-                    swapSourcePlayerId = p.id
+                    swapSourcePlayerId = currentPlayer.id
                     playerForStatsPopup = null
                 }
             )
@@ -994,6 +1032,20 @@ private fun DrawScope.drawSoccerBall2D(
     )
 }
 
+private val FifaShieldShape = androidx.compose.foundation.shape.GenericShape { size, _ ->
+    val w = size.width
+    val h = size.height
+    moveTo(w * 0.14f, 0f)
+    lineTo(w * 0.86f, 0f)
+    quadraticTo(w, 0f, w, h * 0.14f)
+    lineTo(w, h * 0.68f)
+    quadraticTo(w * 0.96f, h * 0.86f, w * 0.50f, h)
+    quadraticTo(w * 0.04f, h * 0.86f, 0f, h * 0.68f)
+    lineTo(0f, h * 0.14f)
+    quadraticTo(0f, 0f, w * 0.14f, 0f)
+    close()
+}
+
 @Composable
 private fun PitchPlayerShieldCard(
     player: Player,
@@ -1008,7 +1060,6 @@ private fun PitchPlayerShieldCard(
     val firstName = remember(player.name) {
         player.name.trim().split(" ").firstOrNull().orEmpty().ifBlank { player.name }
     }
-    val shape = RoundedCornerShape(12.dp)
     val borderColor = when {
         isHighlighted -> Color.White
         isReceiving -> Color(0xFF10B981)
@@ -1016,19 +1067,19 @@ private fun PitchPlayerShieldCard(
     }
 
     Surface(
-        modifier = modifier.clip(shape),
-        shape = shape,
-        color = if (isHighlighted) Color(0xFFF59E0B) else Color(0xFF0F172A).copy(alpha = 0.94f),
+        modifier = modifier.clip(FifaShieldShape),
+        shape = FifaShieldShape,
+        color = if (isHighlighted) Color(0xFFF59E0B) else Color(0xFF0F172A).copy(alpha = 0.95f),
         border = BorderStroke(
-            width = if (isHighlighted || isReceiving) 2.dp else 1.2.dp,
+            width = if (isHighlighted || isReceiving) 2.2.dp else 1.4.dp,
             color = borderColor
         ),
-        shadowElevation = 4.dp
+        shadowElevation = 5.dp
     ) {
         Column(
             modifier = Modifier
                 .fillMaxSize()
-                .padding(horizontal = 4.dp, vertical = 3.dp),
+                .padding(start = 4.dp, end = 4.dp, top = 4.dp, bottom = 5.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.SpaceBetween
         ) {
@@ -1049,14 +1100,16 @@ private fun PitchPlayerShieldCard(
                     AsyncImage(
                         model = ImageRequest.Builder(context)
                             .data(player.photoUri)
+                            .memoryCacheKey(player.photoUri)
+                            .diskCacheKey(player.photoUri)
                             .crossfade(true)
                             .build(),
                         contentDescription = player.name,
                         contentScale = ContentScale.Crop,
                         modifier = Modifier
-                            .size(22.dp)
-                            .clip(CircleShape)
-                            .border(1.dp, Color(0xFFF59E0B), CircleShape)
+                            .size(23.dp)
+                            .clip(RoundedCornerShape(6.dp))
+                            .border(1.dp, Color(0xFFF59E0B), RoundedCornerShape(6.dp))
                     )
                 } else {
                     TeamJerseyView(
@@ -1078,19 +1131,13 @@ private fun PitchPlayerShieldCard(
                 lineHeight = 10.sp
             )
 
-            Surface(
-                shape = RoundedCornerShape(6.dp),
-                color = if (isHighlighted) Color.Black.copy(alpha = 0.16f) else Color(0xFFF59E0B).copy(alpha = 0.16f)
-            ) {
-                Text(
-                    text = "$ratingPct%",
-                    fontSize = 8.sp,
-                    fontWeight = FontWeight.Black,
-                    color = if (isHighlighted) Color.Black else Color(0xFFF59E0B),
-                    maxLines = 1,
-                    modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp)
-                )
-            }
+            Text(
+                text = "$ratingPct%",
+                fontSize = 8.sp,
+                fontWeight = FontWeight.Black,
+                color = if (isHighlighted) Color.Black else Color(0xFFF59E0B),
+                maxLines = 1
+            )
         }
     }
 }
@@ -1336,9 +1383,27 @@ fun PlayerStatsPopupDialog(
     isStarter: Boolean,
     ratingPct: Int = 85 + (player.dorsal % 14),
     onDismiss: () -> Unit,
+    onUpdatePhoto: (String) -> Unit = {},
     onSwap: () -> Unit
 ) {
     val context = LocalContext.current
+    val photoPickerLauncher = androidx.activity.compose.rememberLauncherForActivityResult(
+        contract = androidx.activity.result.contract.ActivityResultContracts.PickVisualMedia()
+    ) { uri: android.net.Uri? ->
+        if (uri != null) {
+            val saved = com.example.util.ImageEnhancer.copyAndNormalizePhotoToInternal(
+                context = context,
+                sourceUri = uri,
+                subDir = "player_photos",
+                prefix = "player",
+                maxDim = 480
+            )
+            if (saved != null) {
+                onUpdatePhoto(saved)
+            }
+        }
+    }
+
     AlertDialog(
         onDismissRequest = onDismiss,
         title = {
@@ -1347,6 +1412,8 @@ fun PlayerStatsPopupDialog(
                     AsyncImage(
                         model = ImageRequest.Builder(context)
                             .data(player.photoUri)
+                            .memoryCacheKey(player.photoUri)
+                            .diskCacheKey(player.photoUri)
                             .crossfade(true)
                             .build(),
                         contentDescription = player.name,
@@ -1413,16 +1480,21 @@ fun PlayerStatsPopupDialog(
                                 color = Color(0xFFF59E0B)
                             )
                         }
-                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                            Text("Estado de Cuota:", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                            Text(
-                                text = if (player.feePaid) "PAGADO ✓" else "PENDIENTE",
-                                fontWeight = FontWeight.Bold,
-                                fontSize = 12.sp,
-                                color = if (player.feePaid) Color(0xFF10B981) else Color(0xFFEF4444)
-                            )
-                        }
                     }
+                }
+
+                OutlinedButton(
+                    onClick = {
+                        photoPickerLauncher.launch(
+                            androidx.activity.result.PickVisualMediaRequest(
+                                androidx.activity.result.contract.ActivityResultContracts.PickVisualMedia.ImageOnly
+                            )
+                        )
+                    },
+                    modifier = Modifier.fillMaxWidth().testTag("popup_change_player_photo_button"),
+                    shape = RoundedCornerShape(10.dp)
+                ) {
+                    Text(if (player.photoUri.isNullOrBlank()) "Subir Foto del Jugador" else "Cambiar Foto del Jugador", fontSize = 12.sp)
                 }
             }
         },

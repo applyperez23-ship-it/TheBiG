@@ -78,12 +78,16 @@ fun CreateTournamentWizardDialog(
         durationMinutes: Int,
         entryFee: Double,
         playersPerTeam: Int,
+        playersOnField: Int,
         selectedTeamIds: List<Long>,
+        financesEnabled: Boolean,
         championPrize: Double,
         runnerUpPrize: Double,
         topScorerPrize: Double,
         bestGkPrize: Double,
-        homeAndAway: Boolean,
+        regularTwoLegged: Boolean,
+        repechajeTwoLegged: Boolean,
+        semiFinalsTwoLegged: Boolean,
         financialModel: String,
         awardTiming: String,
         assisterPrize: Double,
@@ -98,10 +102,13 @@ fun CreateTournamentWizardDialog(
     var name by remember { mutableStateOf("") }
     var edition by remember { mutableStateOf("1") }
     var tournamentType by remember { mutableStateOf(TournamentModes.LEAGUE) }
-    var homeAndAway by remember { mutableStateOf(false) }
+    var regularTwoLegged by remember { mutableStateOf(false) }
+    var repechajeTwoLegged by remember { mutableStateOf(false) }
+    var semiFinalsTwoLegged by remember { mutableStateOf(false) }
     var regularRounds by remember { mutableIntStateOf(3) }
     var durationMinutesText by remember { mutableStateOf("20") }
-    var playersPerTeamText by remember { mutableStateOf("7") }
+    var playersOnFieldText by remember { mutableStateOf("7") }
+    var playersPerTeamText by remember { mutableStateOf("12") }
     var whatsappGroupUrl by remember { mutableStateOf("") }
 
     val isDuplicateTournamentName = existingTournamentNames.any {
@@ -140,12 +147,15 @@ fun CreateTournamentWizardDialog(
         )
     }
 
-    val parsedPlayersPerTeam = playersPerTeamText.toIntOrNull() ?: 7
+    val parsedPlayersOnField = (playersOnFieldText.toIntOrNull() ?: 7).coerceIn(5, 11)
+    val parsedPlayersPerTeam = (playersPerTeamText.toIntOrNull() ?: parsedPlayersOnField).coerceAtLeast(parsedPlayersOnField)
     val parsedDurationMinutes = durationMinutesText.toIntOrNull() ?: 20
-    val rawEntryFee = entryFeeText.toDoubleOrNull() ?: 0.0
+    val rawEntryFee = if (financesEnabled) (entryFeeText.toDoubleOrNull() ?: 0.0) else 0.0
 
     // Pool calculation with strict 10-unit rounding
-    val rawTotalPool = if (financialModel == "BY_PLAYER") {
+    val rawTotalPool = if (!financesEnabled) {
+        0.0
+    } else if (financialModel == "BY_PLAYER") {
         rawEntryFee * parsedPlayersPerTeam * selectedTeamIds.size
     } else {
         rawEntryFee * selectedTeamIds.size
@@ -225,7 +235,7 @@ fun CreateTournamentWizardDialog(
                                 1 -> "Paso 1: Configuración General"
                                 2 -> "Paso 2: Selección de Equipos"
                                 3 -> "Paso 3: Finanzas y Premios (100%)"
-                                else -> "Paso 4: Resumen y Fixture"
+                                else -> "Paso 4: Resumen y Calendario"
                             },
                             style = MaterialTheme.typography.titleMedium,
                             fontWeight = FontWeight.Bold
@@ -285,18 +295,35 @@ fun CreateTournamentWizardDialog(
                                     )
                                 }
 
-                                OutlinedTextField(
-                                    value = playersPerTeamText,
-                                    onValueChange = {
-                                        if (it.isEmpty() || it.all { char -> char.isDigit() }) {
-                                            playersPerTeamText = it
-                                        }
-                                    },
-                                    label = { Text("Jugadores por Equipo") },
-                                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                                    singleLine = true,
-                                    modifier = Modifier.fillMaxWidth()
-                                )
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                ) {
+                                    OutlinedTextField(
+                                        value = playersOnFieldText,
+                                        onValueChange = {
+                                            if (it.isEmpty() || it.all { char -> char.isDigit() }) {
+                                                playersOnFieldText = it
+                                            }
+                                        },
+                                        label = { Text("En Campo (5-11)") },
+                                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                                        singleLine = true,
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                    OutlinedTextField(
+                                        value = playersPerTeamText,
+                                        onValueChange = {
+                                            if (it.isEmpty() || it.all { char -> char.isDigit() }) {
+                                                playersPerTeamText = it
+                                            }
+                                        },
+                                        label = { Text("Cupo Total Club") },
+                                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                                        singleLine = true,
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                }
 
                                 Text(
                                     text = "Formato de Competencia:",
@@ -307,7 +334,7 @@ fun CreateTournamentWizardDialog(
                                 val types = listOf(
                                     Triple(TournamentModes.LEAGUE, "Liga (Todos vs Todos)", "Calendario matemático completo de jornadas."),
                                     Triple(TournamentModes.CUP, "Copa (Eliminatoria Directa)", "Partidos de eliminación directa hasta la Gran Final."),
-                                    Triple(TournamentModes.GROUPS_CUP, "Fase de Grupos + Playoffs", "Grupos clasificatorios (Top 2 avanzan) seguidos de eliminatoria."),
+                                    Triple(TournamentModes.GROUPS_CUP, "Fase de Grupos + Playoffs", "Grupos clasificatorios seguidos de repechaje y semifinales."),
                                     Triple(TournamentModes.MIXED, "Mixto (Liga + Eliminatoria)", "Fase regular de tabla general seguida de eliminatoria.")
                                 )
 
@@ -351,19 +378,60 @@ fun CreateTournamentWizardDialog(
                                     }
                                 }
 
-                                // Selector de Partidos de Ida y Vuelta (Fase Regular, Repechajes o Semifinales)
-                                Row(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .padding(vertical = 4.dp),
-                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                    verticalAlignment = Alignment.CenterVertically
+                                // Selectores independientes de Ida y Vuelta (Sí/No) por fase
+                                Card(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    shape = RoundedCornerShape(12.dp),
+                                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f))
                                 ) {
-                                    Column(modifier = Modifier.weight(1f)) {
-                                        Text("Partidos de Ida y Vuelta", fontWeight = FontWeight.Bold, fontSize = 13.sp)
-                                        Text("Aplica doble partido alternando localía (Fase Regular, Repechajes y Semifinales)", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                    Column(
+                                        modifier = Modifier.padding(12.dp),
+                                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                                    ) {
+                                        Text("Partidos de Ida y Vuelta por Fase:", fontWeight = FontWeight.Bold, fontSize = 13.sp)
+
+                                        if (tournamentType != TournamentModes.CUP) {
+                                            Row(
+                                                modifier = Modifier.fillMaxWidth(),
+                                                horizontalArrangement = Arrangement.SpaceBetween,
+                                                verticalAlignment = Alignment.CenterVertically
+                                            ) {
+                                                Column(modifier = Modifier.weight(1f)) {
+                                                    Text("Fase Regular (Jornadas)", fontWeight = FontWeight.SemiBold, fontSize = 12.sp)
+                                                    Text(if (regularTwoLegged) "Sí (Ida y Vuelta)" else "No (Solo Ida)", fontSize = 11.sp, color = MaterialTheme.colorScheme.primary)
+                                                }
+                                                Switch(checked = regularTwoLegged, onCheckedChange = { regularTwoLegged = it })
+                                            }
+                                        }
+
+                                        if (tournamentType == TournamentModes.GROUPS_CUP) {
+                                            Row(
+                                                modifier = Modifier.fillMaxWidth(),
+                                                horizontalArrangement = Arrangement.SpaceBetween,
+                                                verticalAlignment = Alignment.CenterVertically
+                                            ) {
+                                                Column(modifier = Modifier.weight(1f)) {
+                                                    Text("Repechajes", fontWeight = FontWeight.SemiBold, fontSize = 12.sp)
+                                                    Text(if (repechajeTwoLegged) "Sí (Serie Ida y Vuelta)" else "No (Partido Único)", fontSize = 11.sp, color = MaterialTheme.colorScheme.primary)
+                                                }
+                                                Switch(checked = repechajeTwoLegged, onCheckedChange = { repechajeTwoLegged = it })
+                                            }
+                                        }
+
+                                        if (tournamentType != TournamentModes.LEAGUE) {
+                                            Row(
+                                                modifier = Modifier.fillMaxWidth(),
+                                                horizontalArrangement = Arrangement.SpaceBetween,
+                                                verticalAlignment = Alignment.CenterVertically
+                                            ) {
+                                                Column(modifier = Modifier.weight(1f)) {
+                                                    Text("Semifinales", fontWeight = FontWeight.SemiBold, fontSize = 12.sp)
+                                                    Text(if (semiFinalsTwoLegged) "Sí (Ida y Vuelta)" else "No (Partido Único)", fontSize = 11.sp, color = MaterialTheme.colorScheme.primary)
+                                                }
+                                                Switch(checked = semiFinalsTwoLegged, onCheckedChange = { semiFinalsTwoLegged = it })
+                                            }
+                                        }
                                     }
-                                    Switch(checked = homeAndAway, onCheckedChange = { homeAndAway = it })
                                 }
 
                                 // Selector numérico de Jornadas de Fase Regular (por defecto mínimo 3)
@@ -842,14 +910,21 @@ fun CreateTournamentWizardDialog(
                                         Text(name, fontWeight = FontWeight.Bold, fontSize = 18.sp)
                                         Text("Edición: $edition • Formato: $tournamentType", fontSize = 12.sp)
                                         if (tournamentType != TournamentModes.CUP) {
-                                            Text("Fase regular: $regularRounds jornadas • ${if (homeAndAway) "Ida y Vuelta" else "Solo Ida"}", fontSize = 12.sp)
+                                            Text("Fase regular: $regularRounds jornadas • ${if (regularTwoLegged) "Ida y Vuelta" else "Solo Ida"}", fontSize = 12.sp)
+                                        }
+                                        if (tournamentType == TournamentModes.GROUPS_CUP) {
+                                            Text("Repechajes: ${if (repechajeTwoLegged) "Ida y Vuelta" else "Partido Único"} • Semifinales: ${if (semiFinalsTwoLegged) "Ida y Vuelta" else "Partido Único"}", fontSize = 12.sp)
+                                        } else if (tournamentType != TournamentModes.LEAGUE) {
+                                            Text("Semifinales: ${if (semiFinalsTwoLegged) "Ida y Vuelta" else "Partido Único"}", fontSize = 12.sp)
                                         }
                                         Text("Duración por partido: $parsedDurationMinutes minutos", fontSize = 12.sp)
-                                        Text("Plantilla por equipo: $parsedPlayersPerTeam jugadores", fontSize = 12.sp)
+                                        Text("Modalidad: F$parsedPlayersOnField en campo • Cupo total $parsedPlayersPerTeam jugadores", fontSize = 12.sp)
                                         Text("Clubes participantes: ${selectedTeamIds.size}", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
                                         if (financesEnabled) {
                                             val modeLabel = if (financialModel == "BY_PLAYER") "Por Jugador ($rawEntryFee/jugador)" else "Por Club Fijo ($rawEntryFee/club)"
                                             Text("Modelo Financiero: $modeLabel • Pozo: $${"%.0f".format(totalPool)}", fontSize = 12.sp, color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.Bold)
+                                        } else {
+                                            Text("Control financiero desactivado para este torneo", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                                         }
                                     }
                                 }
@@ -945,12 +1020,16 @@ fun CreateTournamentWizardDialog(
                                     parsedDurationMinutes,
                                     rawEntryFee,
                                     parsedPlayersPerTeam,
+                                    parsedPlayersOnField,
                                     selectedTeamIds.toList(),
+                                    financesEnabled,
                                     championPrize,
                                     runnerUpPrize,
                                     topScorerPrize,
                                     bestGkPrize,
-                                    homeAndAway,
+                                    regularTwoLegged,
+                                    repechajeTwoLegged,
+                                    semiFinalsTwoLegged,
                                     financialModel,
                                     awardTiming,
                                     assisterPrize,

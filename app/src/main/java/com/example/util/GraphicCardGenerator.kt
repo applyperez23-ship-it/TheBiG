@@ -116,18 +116,23 @@ object GraphicCardGenerator {
     }
 
     /**
-     * Generates a 1080x1080 px Instagram feed card for the Fixture / Matches.
+     * Generates a 1080x1080 px Instagram feed card for the Matches (Partidos).
      */
-    fun generateFixtureBitmap(tournament: Tournament, matches: List<Match>, teams: List<Team>): Bitmap {
+    fun generateFixtureBitmap(
+        tournament: Tournament,
+        matches: List<Match>,
+        teams: List<Team>,
+        context: Context? = null
+    ): Bitmap {
         val bitmap = Bitmap.createBitmap(CARD_SIZE, CARD_SIZE, Bitmap.Config.ARGB_8888)
         val canvas = Canvas(bitmap)
         val teamMap = teams.associateBy { it.id }
 
         drawInstagramBackground(canvas)
-        drawWatermarkAndBranding(canvas, tournament.name, "FIXTURE OFICIAL • JORNADA")
+        drawWatermarkAndBranding(canvas, tournament.name, "PARTIDOS OFICIALES • AGENDA")
 
         val paint = Paint(Paint.ANTI_ALIAS_FLAG)
-        var rowY = 240f
+        var rowY = 235f
         val displayMatches = matches.take(7)
 
         displayMatches.forEach { match ->
@@ -137,49 +142,69 @@ object GraphicCardGenerator {
             // Match Box
             paint.color = Color.parseColor("#151D2A")
             paint.style = Paint.Style.FILL
-            canvas.drawRoundRect(RectF(60f, rowY, 1020f, rowY + 86f), 14f, 14f, paint)
+            canvas.drawRoundRect(RectF(60f, rowY, 1020f, rowY + 90f), 14f, 14f, paint)
 
-            // Home Team Name
+            // Round badge above or left
+            paint.color = Color.parseColor("#38BDF8")
+            paint.textSize = 15f
+            paint.typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+            paint.textAlign = Paint.Align.CENTER
+            canvas.drawText(match.roundName.take(24).uppercase(), 540f, rowY + 20f, paint)
+
+            // Home Team Crest + Name
+            if (home != null) {
+                TeamCrestHelper.drawTeamShieldOnAndroidCanvas(
+                    canvas = canvas,
+                    cx = 110f,
+                    cy = rowY + 54f,
+                    radius = 22f,
+                    team = home,
+                    context = context
+                )
+            }
             paint.color = Color.WHITE
-            paint.textSize = 28f
+            paint.textSize = 24f
             paint.typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
             paint.textAlign = Paint.Align.RIGHT
             val hName = home?.name?.take(16) ?: "Local"
-            canvas.drawText(hName, 440f, rowY + 54f, paint)
+            canvas.drawText(hName, 455f, rowY + 62f, paint)
 
             // Score or VS in Center
             paint.textAlign = Paint.Align.CENTER
             paint.color = Color.parseColor("#1E293B")
-            canvas.drawRoundRect(RectF(480f, rowY + 16f, 600f, rowY + 70f), 10f, 10f, paint)
+            canvas.drawRoundRect(RectF(476f, rowY + 30f, 604f, rowY + 78f), 10f, 10f, paint)
 
             if (match.status == "SCHEDULED") {
                 paint.color = Color.parseColor("#38BDF8")
-                paint.textSize = 24f
+                paint.textSize = 22f
                 paint.typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
-                canvas.drawText("VS", 540f, rowY + 52f, paint)
+                canvas.drawText("VS", 540f, rowY + 62f, paint)
             } else {
                 paint.color = Color.parseColor("#F59E0B")
-                paint.textSize = 30f
+                paint.textSize = 26f
                 paint.typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
-                canvas.drawText("${match.homeScore} - ${match.awayScore}", 540f, rowY + 54f, paint)
+                canvas.drawText("${match.homeScore} - ${match.awayScore}", 540f, rowY + 63f, paint)
             }
 
-            // Away Team Name
+            // Away Team Crest + Name
+            if (away != null) {
+                TeamCrestHelper.drawTeamShieldOnAndroidCanvas(
+                    canvas = canvas,
+                    cx = 970f,
+                    cy = rowY + 54f,
+                    radius = 22f,
+                    team = away,
+                    context = context
+                )
+            }
             paint.color = Color.WHITE
-            paint.textSize = 28f
+            paint.textSize = 24f
             paint.typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
             paint.textAlign = Paint.Align.LEFT
             val aName = away?.name?.take(16) ?: "Visitante"
-            canvas.drawText(aName, 640f, rowY + 54f, paint)
+            canvas.drawText(aName, 625f, rowY + 62f, paint)
 
-            // Round small label
-            paint.color = Color.parseColor("#64748B")
-            paint.textSize = 18f
-            paint.typeface = Typeface.create(Typeface.DEFAULT, Typeface.NORMAL)
-            paint.textAlign = Paint.Align.LEFT
-            canvas.drawText(match.roundName, 80f, rowY + 52f, paint)
-
-            rowY += 100f
+            rowY += 104f
         }
 
         paint.textAlign = Paint.Align.LEFT
@@ -369,19 +394,20 @@ enum class ChampionDesignMode {
             paint.textSize = 20f
             canvas.drawText("PLANTILLA CAMPEONA", 556f, 315f, paint)
 
-            paint.textSize = 20f
-            var curY = 360f
-            players.take(14).forEach { p ->
+            val splitStep = if (players.size > 15) 26f else 34f
+            paint.textSize = if (players.size > 15) 17f else 20f
+            var curY = 355f
+            players.forEach { p ->
                 if (p.isCaptain) {
                     paint.color = Color.parseColor("#F59E0B")
                     paint.typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
-                    canvas.drawText("#${p.number} ${p.name} (C)", 556f, curY, paint)
+                    canvas.drawText("#${p.number} ${p.name.take(20)} (C)", 556f, curY, paint)
                 } else {
                     paint.color = Color.parseColor("#F8FAFC")
                     paint.typeface = Typeface.create(Typeface.DEFAULT, Typeface.NORMAL)
-                    canvas.drawText("#${p.number} ${p.name}", 556f, curY, paint)
+                    canvas.drawText("#${p.number} ${p.name.take(22)}", 556f, curY, paint)
                 }
-                curY += 36f
+                curY += splitStep
             }
         } else {
             val crestCenterY = 365f
@@ -408,33 +434,34 @@ enum class ChampionDesignMode {
             paint.textSize = 22f
             canvas.drawText("PLANTILLA CAMPEONA", 540f, 592f, paint)
 
-            val col1X = 140f
-            val col2X = 580f
-            val pY = 638f
-            val half = (players.take(16).size + 1) / 2
+            val col1X = 120f
+            val col2X = 570f
+            val pY = 634f
+            val half = (players.size + 1) / 2
+            val rowStep = if (half > 9) 30f else 36f
             paint.textAlign = Paint.Align.LEFT
-            paint.textSize = 21f
+            paint.textSize = if (half > 9) 18f else 21f
 
-            players.take(16).forEachIndexed { i, p ->
+            players.forEachIndexed { i, p ->
                 val curX = if (i < half) col1X else col2X
-                val curPlayerY = if (i < half) pY + (i * 38f) else pY + ((i - half) * 38f)
+                val curPlayerY = if (i < half) pY + (i * rowStep) else pY + ((i - half) * rowStep)
                 if (p.isCaptain) {
                     paint.color = Color.parseColor("#F59E0B")
                     paint.typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
-                    canvas.drawText("#${p.number} ${p.name} (C)", curX, curPlayerY, paint)
+                    canvas.drawText("#${p.number} ${p.name.take(18)} (C)", curX, curPlayerY, paint)
                 } else {
                     paint.color = Color.parseColor("#F8FAFC")
                     paint.typeface = Typeface.create(Typeface.DEFAULT, Typeface.NORMAL)
-                    canvas.drawText("#${p.number} ${p.name}", curX, curPlayerY, paint)
+                    canvas.drawText("#${p.number} ${p.name.take(20)}", curX, curPlayerY, paint)
                 }
             }
         }
 
-        paint.textAlign = Paint.Align.CENTER
-        paint.color = Color.parseColor("#F59E0B")
-        paint.textSize = 24f
+        paint.textAlign = Paint.Align.RIGHT
+        paint.color = Color.argb(150, 248, 250, 252)
+        paint.textSize = 18f
         paint.typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
-        canvas.drawText("TheBiG • ${ChampionAwardInfo.getCurrentMonthYearSpanish()}", 540f, 995f, paint)
+        canvas.drawText("TheBiG • ${ChampionAwardInfo.getCurrentMonthYearSpanish()}", 1020f, 1020f, paint)
 
         return bitmap
     }
@@ -525,8 +552,12 @@ enum class ChampionDesignMode {
     fun generateStandingsInstagramBitmap(tournament: Tournament, standings: List<TeamStanding>, context: Context? = null): Bitmap =
         generateStandingsBitmap(tournament, standings, context)
 
-    fun generateFixtureInstagramBitmap(tournament: Tournament, matches: List<Match>, teamMap: Map<Long, Team>): Bitmap =
-        generateFixtureBitmap(tournament, matches, teamMap.values.toList())
+    fun generateFixtureInstagramBitmap(
+        tournament: Tournament,
+        matches: List<Match>,
+        teamMap: Map<Long, Team>,
+        context: Context? = null
+    ): Bitmap = generateFixtureBitmap(tournament, matches, teamMap.values.toList(), context)
 
     fun generateScorersInstagramBitmap(tournament: Tournament, scorers: List<ScorerStat>): Bitmap =
         generateScorersBitmap(tournament, scorers)
@@ -595,39 +626,58 @@ enum class ChampionDesignMode {
         paint.typeface = Typeface.create(Typeface.DEFAULT, Typeface.NORMAL)
         canvas.drawText(mvpTeam?.name ?: "", 680f, 166f, paint)
 
-        // 4 Section Cards helper
-        fun drawSection(title: String, left: Float, top: Float, right: Float, bottom: Float, items: List<Triple<String, String, String>>) {
+        // 4 Section Cards helper with mini team crest instead of (SIGLAS)
+        data class LeaderRow(val title: String, val team: Team?, val sub: String, val metric: String)
+
+        fun drawSection(title: String, left: Float, top: Float, right: Float, bottom: Float, items: List<LeaderRow>) {
             paint.color = Color.parseColor("#151D2A")
             paint.style = Paint.Style.FILL
             canvas.drawRoundRect(RectF(left, top, right, bottom), 16f, 16f, paint)
 
             paint.color = Color.parseColor("#F59E0B")
-            paint.textSize = 24f
+            paint.textSize = 23f
             paint.typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
             canvas.drawText(title, left + 20f, top + 40f, paint)
 
-            var y = top + 80f
-            items.take(3).forEachIndexed { idx, (name, sub, metric) ->
+            var y = top + 84f
+            items.take(3).forEachIndexed { idx, row ->
                 paint.color = if (idx == 0) Color.parseColor("#F59E0B") else Color.parseColor("#94A3B8")
                 paint.textSize = 20f
                 paint.typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
-                canvas.drawText("${idx + 1}.", left + 20f, y, paint)
+                canvas.drawText("${idx + 1}.", left + 18f, y, paint)
 
+                if (row.team != null) {
+                    TeamCrestHelper.drawTeamShieldOnAndroidCanvas(
+                        canvas = canvas,
+                        cx = left + 60f,
+                        cy = y - 6f,
+                        radius = 15f,
+                        team = row.team,
+                        context = context
+                    )
+                }
+
+                val nameStartX = if (row.team != null) left + 86f else left + 50f
                 paint.color = Color.WHITE
                 paint.textSize = 21f
-                canvas.drawText(name.take(15), left + 50f, y, paint)
+                paint.typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+                canvas.drawText(row.title.take(14), nameStartX, y, paint)
 
-                paint.color = Color.parseColor("#64748B")
-                paint.textSize = 16f
-                paint.typeface = Typeface.create(Typeface.DEFAULT, Typeface.NORMAL)
-                canvas.drawText(sub.take(12), left + 50f, y + 22f, paint)
+                if (row.sub.isNotBlank()) {
+                    paint.color = Color.parseColor("#94A3B8")
+                    paint.textSize = 14f
+                    paint.typeface = Typeface.create(Typeface.DEFAULT, Typeface.NORMAL)
+                    canvas.drawText(row.sub.take(16), nameStartX, y + 20f, paint)
+                }
 
                 paint.color = Color.parseColor("#F59E0B")
-                paint.textSize = 22f
+                paint.textSize = 21f
                 paint.typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
-                canvas.drawText(metric, right - 90f, y + 10f, paint)
+                paint.textAlign = Paint.Align.RIGHT
+                canvas.drawText(row.metric, right - 18f, y + 4f, paint)
+                paint.textAlign = Paint.Align.LEFT
 
-                y += 56f
+                y += 66f
             }
         }
 
@@ -636,31 +686,29 @@ enum class ChampionDesignMode {
         val col2Left = 560f
         val col2Right = 1020f
 
-        // Top Row: Scorers & Assisters
         val row1Top = 230f
         val row1Bottom = 580f
         drawSection(
             "⚽ GOLEADORES",
             col1Left, row1Top, col1Right, row1Bottom,
-            scorers.map { Triple(it.player.name, it.team?.shortName ?: "", "${it.goals} G") }
+            scorers.map { LeaderRow(it.player.name, it.team, it.team.name, "${it.goals} G") }
         )
         drawSection(
             "🎯 ASISTIDORES",
             col2Left, row1Top, col2Right, row1Bottom,
-            assisters.map { Triple(it.player.name, it.team?.shortName ?: "", "${it.assists} A") }
+            assisters.map { LeaderRow(it.player.name, it.team, it.team.name, "${it.assists} A") }
         )
 
-        // Bottom Row: Best GK & Team Goals
         val row2Top = 610f
         val row2Bottom = 960f
         drawSection(
             "🧤 VALLA MENOS VENCIDA",
             col1Left, row2Top, col1Right, row2Bottom,
-            goalkeepers.map { Triple(it.player.name, it.team?.shortName ?: "", "${it.goalsConceded} GC") }
+            goalkeepers.map { LeaderRow(it.player.name, it.team, it.team.name, "${it.goalsConceded} GC") }
         )
 
         val teamGoals = standings.sortedByDescending { it.gf }.map {
-            Triple(it.team.name, "${it.pj} PJ", "${it.gf} GF")
+            LeaderRow(it.team.name, it.team, "${it.pj} PJ", "${it.gf} GF")
         }
         drawSection(
             "🔥 GOLES POR EQUIPO",

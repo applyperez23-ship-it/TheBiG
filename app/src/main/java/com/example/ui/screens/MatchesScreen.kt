@@ -276,7 +276,7 @@ fun MatchesScreen(
                         )
                         Spacer(modifier = Modifier.height(6.dp))
                         Text(
-                            text = "Programa un nuevo partido con el botón (+) o genera el fixture desde un torneo.",
+                            text = "Programa un nuevo partido con el botón (+) o genera el calendario desde un torneo.",
                             style = MaterialTheme.typography.bodyMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             textAlign = TextAlign.Center,

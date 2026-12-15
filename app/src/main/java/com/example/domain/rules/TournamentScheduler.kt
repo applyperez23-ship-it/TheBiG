@@ -18,6 +18,7 @@ object TournamentScheduler {
         tournamentType: String,
         teams: List<Team>,
         homeAndAway: Boolean = false,
+        regularTwoLegged: Boolean = homeAndAway,
         regularRounds: Int = 3,
         startHour: Int = 9,
         startMinute: Int = 0,
@@ -25,16 +26,17 @@ object TournamentScheduler {
         matchDurationMinutes: Int = 20,
         breakMinutes: Int = 1
     ): List<Match> {
-        if (teams.size < 3) return emptyList()
+        val uniqueTeams = teams.distinctBy { it.id }
+        if (uniqueTeams.size < 3) return emptyList()
 
         val minRounds = regularRounds.coerceAtLeast(3)
         val rawMatches = when (tournamentType) {
-            TournamentModes.LEAGUE -> generateLeagueSchedule(tournamentId, teams, homeAndAway, minRounds)
-            TournamentModes.CUP -> generateCupSchedule(tournamentId, teams)
-            TournamentModes.GROUPS_CUP -> generateGroupsAndCupSchedule(tournamentId, teams, homeAndAway, minRounds)
-            TournamentModes.MIXED -> generateMixedSchedule(tournamentId, teams, homeAndAway, minRounds)
-            else -> generateLeagueSchedule(tournamentId, teams, homeAndAway, minRounds)
-        }
+            TournamentModes.LEAGUE -> generateLeagueSchedule(tournamentId, uniqueTeams, regularTwoLegged, minRounds)
+            TournamentModes.CUP -> generateCupSchedule(tournamentId, uniqueTeams)
+            TournamentModes.GROUPS_CUP -> generateGroupsAndCupSchedule(tournamentId, uniqueTeams, regularTwoLegged, minRounds)
+            TournamentModes.MIXED -> generateMixedSchedule(tournamentId, uniqueTeams, regularTwoLegged, minRounds)
+            else -> generateLeagueSchedule(tournamentId, uniqueTeams, regularTwoLegged, minRounds)
+        }.filter { it.homeTeamId != it.awayTeamId }
 
         return applyAutoScheduleTimestamps(
             matches = rawMatches,
@@ -91,14 +93,15 @@ object TournamentScheduler {
         minRounds: Int = 0,
         capToExactRounds: Boolean = false
     ): List<Match> {
-        if (teams.size < 2) return emptyList()
-        val n = teams.size
+        val distinctTeams = teams.distinctBy { it.id }
+        if (distinctTeams.size < 2) return emptyList()
+        val n = distinctTeams.size
         val hasDummy = n % 2 != 0
         val totalTeams = if (hasDummy) n + 1 else n
         val roundsPerCycle = totalTeams - 1
         val matchesPerRound = totalTeams / 2
 
-        val teamList = if (roundsPerCycle > 3) teams.shuffled(java.util.Random(tournamentId + 42)) else teams
+        val teamList = if (roundsPerCycle > 3) distinctTeams.shuffled(java.util.Random(tournamentId + 42)) else distinctTeams
         val teamIds = teamList.map { it.id }.toMutableList()
         if (hasDummy) {
             teamIds.add(-1L) // BYE Dummy
@@ -115,7 +118,7 @@ object TournamentScheduler {
                 }
                 val homeId = teamIds[homeIdx]
                 val awayId = teamIds[awayIdx]
-                if (homeId != -1L && awayId != -1L) {
+                if (homeId != -1L && awayId != -1L && homeId != awayId) {
                     val isEvenRound = round % 2 == 0
                     val pair = if (isEvenRound && m == 0) Pair(awayId, homeId) else Pair(homeId, awayId)
                     pairings.add(pair)
@@ -137,15 +140,17 @@ object TournamentScheduler {
             val swapHomeAway = cycleIdx % 2 == 1
             val roundLabel = "Jornada ${r + 1}"
             for ((h, a) in singleCycleByRound[inCycleRound]) {
-                firstLegMatches.add(
-                    Match(
-                        tournamentId = tournamentId,
-                        homeTeamId = if (swapHomeAway) a else h,
-                        awayTeamId = if (swapHomeAway) h else a,
-                        roundName = roundLabel,
-                        status = "SCHEDULED"
+                if (h != a) {
+                    firstLegMatches.add(
+                        Match(
+                            tournamentId = tournamentId,
+                            homeTeamId = if (swapHomeAway) a else h,
+                            awayTeamId = if (swapHomeAway) h else a,
+                            roundName = roundLabel,
+                            status = "SCHEDULED"
+                        )
                     )
-                )
+                }
             }
         }
 
@@ -177,10 +182,10 @@ object TournamentScheduler {
         tournamentId: Long,
         teams: List<Team>
     ): List<Match> {
-        val count = teams.size
+        val distinctTeams = teams.distinctBy { it.id }
+        val count = distinctTeams.size
         if (count < 2) return emptyList()
 
-        // Find largest power of 2 <= count
         var lowerPow2 = 1
         while (lowerPow2 * 2 <= count) {
             lowerPow2 *= 2
@@ -195,18 +200,19 @@ object TournamentScheduler {
                 else -> "Octavos de Final"
             }
             for (i in 0 until count step 2) {
-                matches.add(
-                    Match(
-                        tournamentId = tournamentId,
-                        homeTeamId = teams[i].id,
-                        awayTeamId = teams[i + 1].id,
-                        roundName = roundName,
-                        status = "SCHEDULED"
+                if (distinctTeams[i].id != distinctTeams[i + 1].id) {
+                    matches.add(
+                        Match(
+                            tournamentId = tournamentId,
+                            homeTeamId = distinctTeams[i].id,
+                            awayTeamId = distinctTeams[i + 1].id,
+                            roundName = roundName,
+                            status = "SCHEDULED"
+                        )
                     )
-                )
+                }
             }
         } else {
-            // Excess teams above lowerPow2 play preliminary elimination matches
             val prelimMatchCount = count - lowerPow2
             val byeCount = count - (prelimMatchCount * 2)
             val roundName = when (lowerPow2) {
@@ -215,9 +221,9 @@ object TournamentScheduler {
                 8 -> "Octavos de Final (Previa)"
                 else -> "Ronda Previa"
             }
-            val playingTeams = teams.drop(byeCount)
+            val playingTeams = distinctTeams.drop(byeCount)
             for (i in 0 until playingTeams.size step 2) {
-                if (i + 1 < playingTeams.size) {
+                if (i + 1 < playingTeams.size && playingTeams[i].id != playingTeams[i + 1].id) {
                     matches.add(
                         Match(
                             tournamentId = tournamentId,
@@ -243,11 +249,11 @@ object TournamentScheduler {
         homeAndAway: Boolean = false,
         regularRounds: Int = 3
     ): List<Match> {
-        if (teams.size == 3) {
-            // Single 3-team group phase so every team plays 2 opponents cleanly
+        val distinctTeams = teams.distinctBy { it.id }
+        if (distinctTeams.size == 3) {
             return generateLeagueSchedule(
                 tournamentId = tournamentId,
-                teams = teams,
+                teams = distinctTeams,
                 homeAndAway = homeAndAway,
                 minRounds = regularRounds,
                 capToExactRounds = true
@@ -259,7 +265,7 @@ object TournamentScheduler {
         val groupA = mutableListOf<Team>()
         val groupB = mutableListOf<Team>()
 
-        teams.forEachIndexed { index, team ->
+        distinctTeams.forEachIndexed { index, team ->
             if (index % 2 == 0) groupA.add(team) else groupB.add(team)
         }
 
@@ -360,27 +366,66 @@ object TournamentScheduler {
         }
     }
 
+    private fun buildSeriesMatches(
+        tournamentId: Long,
+        homeTeamId: Long,
+        awayTeamId: Long,
+        baseRoundName: String,
+        twoLegged: Boolean
+    ): List<Match> {
+        if (homeTeamId == awayTeamId) return emptyList()
+        return if (twoLegged) {
+            listOf(
+                Match(
+                    tournamentId = tournamentId,
+                    homeTeamId = awayTeamId,
+                    awayTeamId = homeTeamId,
+                    roundName = "$baseRoundName (Ida)",
+                    status = "SCHEDULED"
+                ),
+                Match(
+                    tournamentId = tournamentId,
+                    homeTeamId = homeTeamId,
+                    awayTeamId = awayTeamId,
+                    roundName = "$baseRoundName (Vuelta)",
+                    status = "SCHEDULED"
+                )
+            )
+        } else {
+            listOf(
+                Match(
+                    tournamentId = tournamentId,
+                    homeTeamId = homeTeamId,
+                    awayTeamId = awayTeamId,
+                    roundName = baseRoundName,
+                    status = "SCHEDULED"
+                )
+            )
+        }
+    }
+
     fun advanceToNextPhase(
         tournamentId: Long,
         tournamentType: String,
         allMatches: List<Match>,
         enrolledTeams: List<Team>,
         homeAndAway: Boolean = false,
+        repechajeTwoLegged: Boolean = false,
+        semiFinalsTwoLegged: Boolean = homeAndAway,
         withdrawnTeamIds: Set<Long> = emptySet()
     ): List<Match> {
-        val activeTeams = enrolledTeams.filter { !withdrawnTeamIds.contains(it.id) }
+        val activeTeams = enrolledTeams.distinctBy { it.id }.filter { !withdrawnTeamIds.contains(it.id) }
         if (activeTeams.size < 2) return emptyList()
 
-        return when (tournamentType) {
+        val rawNext: List<Match> = when (tournamentType) {
             TournamentModes.CUP -> {
                 val currentRound = allMatches.lastOrNull()?.roundName ?: return emptyList()
                 val currentRoundMatches = allMatches.filter { it.roundName == currentRound }
                 if (currentRound.contains("(Previa)")) {
-                    // Combine BYE teams + Previa winners
                     val playingIds = currentRoundMatches.flatMap { listOf(it.homeTeamId, it.awayTeamId) }.toSet()
                     val byeTeamIds = activeTeams.filter { !playingIds.contains(it.id) }.map { it.id }
                     val winners = currentRoundMatches.map { getMatchWinnerId(it) }
-                    val qualified = byeTeamIds + winners
+                    val qualified = (byeTeamIds + winners).distinct()
                     val nextRoundName = when (qualified.size) {
                         2 -> "Gran Final"
                         4 -> "Semifinal"
@@ -389,7 +434,7 @@ object TournamentScheduler {
                     }
                     val nextMatches = mutableListOf<Match>()
                     for (i in 0 until qualified.size step 2) {
-                        if (i + 1 < qualified.size) {
+                        if (i + 1 < qualified.size && qualified[i] != qualified[i + 1]) {
                             nextMatches.add(
                                 Match(
                                     tournamentId = tournamentId,
@@ -417,36 +462,30 @@ object TournamentScheduler {
                 val groupBMatches = allMatches.filter { it.roundName.contains("Grupo B") }
 
                 if (groupBMatches.isEmpty()) {
-                    // Single 3-team group flow
                     val standings = StandingsCalculator.calculate(activeTeams, groupAMatches, withdrawnTeamIds)
                     if (!hasSemis) {
                         val second = standings.getOrNull(1)?.team?.id ?: return emptyList()
                         val third = standings.getOrNull(2)?.team?.id ?: return emptyList()
-                        return if (homeAndAway) {
-                            listOf(
-                                Match(tournamentId = tournamentId, homeTeamId = third, awayTeamId = second, roundName = "Semifinal (2º vs 3º) (Ida)", status = "SCHEDULED"),
-                                Match(tournamentId = tournamentId, homeTeamId = second, awayTeamId = third, roundName = "Semifinal (2º vs 3º) (Vuelta)", status = "SCHEDULED")
-                            )
-                        } else {
-                            listOf(
-                                Match(tournamentId = tournamentId, homeTeamId = second, awayTeamId = third, roundName = "Semifinal (2º vs 3º)", status = "SCHEDULED")
-                            )
-                        }
+                        buildSeriesMatches(
+                            tournamentId = tournamentId,
+                            homeTeamId = second,
+                            awayTeamId = third,
+                            baseRoundName = "Semifinal (2º vs 3º)",
+                            twoLegged = semiFinalsTwoLegged
+                        )
                     } else {
-                        val leaderId = standings.firstOrNull()?.team?.id ?: activeTeams.first().id
+                        val leaderId = standings.firstOrNull()?.team?.id ?: return emptyList()
                         val semiMatches = allMatches.filter { it.roundName.startsWith("Semifinal") }
+                        if (semiMatches.isEmpty()) return emptyList()
                         val semiWinner = if (semiMatches.size >= 2) {
                             calculateSeriesWinnerId(semiMatches[0].homeTeamId, semiMatches[0].awayTeamId, semiMatches)
                         } else {
                             getMatchWinnerId(semiMatches.first())
                         }
-                        return listOf(
-                            Match(tournamentId = tournamentId, homeTeamId = leaderId, awayTeamId = semiWinner, roundName = "Gran Final", status = "SCHEDULED")
-                        )
+                        if (leaderId == semiWinner) emptyList()
+                        else listOf(Match(tournamentId = tournamentId, homeTeamId = leaderId, awayTeamId = semiWinner, roundName = "Gran Final", status = "SCHEDULED"))
                     }
-                }
-
-                if (!hasRepechaje && !hasSemis) {
+                } else if (!hasRepechaje && !hasSemis) {
                     val standingsA = StandingsCalculator.calculate(activeTeams, groupAMatches, withdrawnTeamIds)
                         .filter { s -> groupAMatches.any { it.homeTeamId == s.team.id || it.awayTeamId == s.team.id } }
                     val standingsB = StandingsCalculator.calculate(activeTeams, groupBMatches, withdrawnTeamIds)
@@ -458,37 +497,57 @@ object TournamentScheduler {
                     val b2 = standingsB.getOrNull(1)?.team?.id
                     val a3 = standingsA.getOrNull(2)?.team?.id
 
-                    if (a2 != null && b3 != null) {
-                        if (homeAndAway) {
-                            nextMatches.add(Match(tournamentId = tournamentId, homeTeamId = b3, awayTeamId = a2, roundName = "Repechaje 1 (Ida)", status = "SCHEDULED"))
-                            nextMatches.add(Match(tournamentId = tournamentId, homeTeamId = a2, awayTeamId = b3, roundName = "Repechaje 1 (Vuelta)", status = "SCHEDULED"))
-                        } else {
-                            nextMatches.add(Match(tournamentId = tournamentId, homeTeamId = a2, awayTeamId = b3, roundName = "Repechaje 1 (2ºA vs 3ºB)", status = "SCHEDULED"))
-                        }
+                    if (a2 != null && b3 != null && a2 != b3) {
+                        nextMatches.addAll(
+                            buildSeriesMatches(
+                                tournamentId = tournamentId,
+                                homeTeamId = a2,
+                                awayTeamId = b3,
+                                baseRoundName = if (repechajeTwoLegged) "Repechaje 1" else "Repechaje 1 (2ºA vs 3ºB)",
+                                twoLegged = repechajeTwoLegged
+                            )
+                        )
                     }
-                    if (b2 != null && a3 != null) {
-                        if (homeAndAway) {
-                            nextMatches.add(Match(tournamentId = tournamentId, homeTeamId = a3, awayTeamId = b2, roundName = "Repechaje 2 (Ida)", status = "SCHEDULED"))
-                            nextMatches.add(Match(tournamentId = tournamentId, homeTeamId = b2, awayTeamId = a3, roundName = "Repechaje 2 (Vuelta)", status = "SCHEDULED"))
-                        } else {
-                            nextMatches.add(Match(tournamentId = tournamentId, homeTeamId = b2, awayTeamId = a3, roundName = "Repechaje 2 (2ºB vs 3ºA)", status = "SCHEDULED"))
-                        }
+                    if (b2 != null && a3 != null && b2 != a3) {
+                        nextMatches.addAll(
+                            buildSeriesMatches(
+                                tournamentId = tournamentId,
+                                homeTeamId = b2,
+                                awayTeamId = a3,
+                                baseRoundName = if (repechajeTwoLegged) "Repechaje 2" else "Repechaje 2 (2ºB vs 3ºA)",
+                                twoLegged = repechajeTwoLegged
+                            )
+                        )
                     }
 
+                    // 4-team Groups Cup (2 per group): directly into Semifinals without fabricating self-matches
                     if (nextMatches.isEmpty() && standingsA.isNotEmpty() && standingsB.isNotEmpty()) {
-                        val a1 = standingsA.getOrNull(0)?.team?.id ?: activeTeams[0].id
-                        val b2Team = standingsB.getOrNull(1)?.team?.id ?: activeTeams.getOrNull(1)?.id ?: activeTeams[0].id
-                        val b1 = standingsB.getOrNull(0)?.team?.id ?: activeTeams.getOrNull(2)?.id ?: activeTeams[0].id
-                        val a2Team = standingsA.getOrNull(1)?.team?.id ?: activeTeams.getOrNull(3)?.id ?: activeTeams[0].id
+                        val a1 = standingsA.getOrNull(0)?.team?.id
+                        val b2Team = standingsB.getOrNull(1)?.team?.id
+                        val b1 = standingsB.getOrNull(0)?.team?.id
+                        val a2Team = standingsA.getOrNull(1)?.team?.id
 
-                        if (homeAndAway) {
-                            nextMatches.add(Match(tournamentId = tournamentId, homeTeamId = b2Team, awayTeamId = a1, roundName = "Semifinal 1 (Ida)", status = "SCHEDULED"))
-                            nextMatches.add(Match(tournamentId = tournamentId, homeTeamId = a1, awayTeamId = b2Team, roundName = "Semifinal 1 (Vuelta)", status = "SCHEDULED"))
-                            nextMatches.add(Match(tournamentId = tournamentId, homeTeamId = a2Team, awayTeamId = b1, roundName = "Semifinal 2 (Ida)", status = "SCHEDULED"))
-                            nextMatches.add(Match(tournamentId = tournamentId, homeTeamId = b1, awayTeamId = a2Team, roundName = "Semifinal 2 (Vuelta)", status = "SCHEDULED"))
-                        } else {
-                            nextMatches.add(Match(tournamentId = tournamentId, homeTeamId = a1, awayTeamId = b2Team, roundName = "Semifinal 1 (1ºA vs 2ºB)", status = "SCHEDULED"))
-                            nextMatches.add(Match(tournamentId = tournamentId, homeTeamId = b1, awayTeamId = a2Team, roundName = "Semifinal 2 (1ºB vs 2ºA)", status = "SCHEDULED"))
+                        if (a1 != null && b2Team != null && a1 != b2Team) {
+                            nextMatches.addAll(
+                                buildSeriesMatches(
+                                    tournamentId = tournamentId,
+                                    homeTeamId = a1,
+                                    awayTeamId = b2Team,
+                                    baseRoundName = if (semiFinalsTwoLegged) "Semifinal 1" else "Semifinal 1 (1ºA vs 2ºB)",
+                                    twoLegged = semiFinalsTwoLegged
+                                )
+                            )
+                        }
+                        if (b1 != null && a2Team != null && b1 != a2Team) {
+                            nextMatches.addAll(
+                                buildSeriesMatches(
+                                    tournamentId = tournamentId,
+                                    homeTeamId = b1,
+                                    awayTeamId = a2Team,
+                                    baseRoundName = if (semiFinalsTwoLegged) "Semifinal 2" else "Semifinal 2 (1ºB vs 2ºA)",
+                                    twoLegged = semiFinalsTwoLegged
+                                )
+                            )
                         }
                     }
                     nextMatches
@@ -496,26 +555,47 @@ object TournamentScheduler {
                     val rep1Matches = allMatches.filter { it.roundName.startsWith("Repechaje 1") }
                     val rep2Matches = allMatches.filter { it.roundName.startsWith("Repechaje 2") }
                     val a1 = StandingsCalculator.calculate(activeTeams, groupAMatches, withdrawnTeamIds)
-                        .firstOrNull { s -> groupAMatches.any { it.homeTeamId == s.team.id || it.awayTeamId == s.team.id } }?.team?.id ?: activeTeams[0].id
+                        .firstOrNull { s -> groupAMatches.any { it.homeTeamId == s.team.id || it.awayTeamId == s.team.id } }?.team?.id
                     val b1 = StandingsCalculator.calculate(activeTeams, groupBMatches, withdrawnTeamIds)
-                        .firstOrNull { s -> groupBMatches.any { it.homeTeamId == s.team.id || it.awayTeamId == s.team.id } }?.team?.id ?: activeTeams.getOrNull(1)?.id ?: activeTeams[0].id
+                        .firstOrNull { s -> groupBMatches.any { it.homeTeamId == s.team.id || it.awayTeamId == s.team.id } }?.team?.id
 
-                    val w1 = if (rep1Matches.isNotEmpty()) calculateSeriesWinnerId(rep1Matches[0].homeTeamId, rep1Matches[0].awayTeamId, rep1Matches) else activeTeams[0].id
-                    val w2 = if (rep2Matches.isNotEmpty()) calculateSeriesWinnerId(rep2Matches[0].homeTeamId, rep2Matches[0].awayTeamId, rep2Matches) else activeTeams.getOrNull(1)?.id ?: activeTeams[0].id
-
-                    if (homeAndAway) {
-                        listOf(
-                            Match(tournamentId = tournamentId, homeTeamId = w1, awayTeamId = a1, roundName = "Semifinal 1 (Ida)", status = "SCHEDULED"),
-                            Match(tournamentId = tournamentId, homeTeamId = a1, awayTeamId = w1, roundName = "Semifinal 1 (Vuelta)", status = "SCHEDULED"),
-                            Match(tournamentId = tournamentId, homeTeamId = w2, awayTeamId = b1, roundName = "Semifinal 2 (Ida)", status = "SCHEDULED"),
-                            Match(tournamentId = tournamentId, homeTeamId = b1, awayTeamId = w2, roundName = "Semifinal 2 (Vuelta)", status = "SCHEDULED")
-                        )
+                    val nextMatches = mutableListOf<Match>()
+                    val w1 = if (rep1Matches.isNotEmpty()) {
+                        calculateSeriesWinnerId(rep1Matches[0].homeTeamId, rep1Matches[0].awayTeamId, rep1Matches)
                     } else {
-                        listOf(
-                            Match(tournamentId = tournamentId, homeTeamId = a1, awayTeamId = w1, roundName = "Semifinal 1", status = "SCHEDULED"),
-                            Match(tournamentId = tournamentId, homeTeamId = b1, awayTeamId = w2, roundName = "Semifinal 2", status = "SCHEDULED")
+                        StandingsCalculator.calculate(activeTeams, groupBMatches, withdrawnTeamIds)
+                            .getOrNull(1)?.team?.id
+                    }
+                    val w2 = if (rep2Matches.isNotEmpty()) {
+                        calculateSeriesWinnerId(rep2Matches[0].homeTeamId, rep2Matches[0].awayTeamId, rep2Matches)
+                    } else {
+                        StandingsCalculator.calculate(activeTeams, groupAMatches, withdrawnTeamIds)
+                            .getOrNull(1)?.team?.id
+                    }
+
+                    if (a1 != null && w1 != null && a1 != w1) {
+                        nextMatches.addAll(
+                            buildSeriesMatches(
+                                tournamentId = tournamentId,
+                                homeTeamId = a1,
+                                awayTeamId = w1,
+                                baseRoundName = "Semifinal 1",
+                                twoLegged = semiFinalsTwoLegged
+                            )
                         )
                     }
+                    if (b1 != null && w2 != null && b1 != w2) {
+                        nextMatches.addAll(
+                            buildSeriesMatches(
+                                tournamentId = tournamentId,
+                                homeTeamId = b1,
+                                awayTeamId = w2,
+                                baseRoundName = "Semifinal 2",
+                                twoLegged = semiFinalsTwoLegged
+                            )
+                        )
+                    }
+                    nextMatches
                 } else if (hasSemis && !hasGranFinal) {
                     val semiMatches = allMatches.filter { it.roundName.startsWith("Semifinal") }
                     val semi1Matches = semiMatches.filter { it.roundName.contains("Semifinal 1") }
@@ -527,7 +607,7 @@ object TournamentScheduler {
                     if (semi2Matches.isNotEmpty()) {
                         finalists.add(calculateSeriesWinnerId(semi2Matches[0].homeTeamId, semi2Matches[0].awayTeamId, semi2Matches))
                     }
-                    if (finalists.size >= 2) {
+                    if (finalists.size >= 2 && finalists[0] != finalists[1]) {
                         listOf(Match(tournamentId = tournamentId, homeTeamId = finalists[0], awayTeamId = finalists[1], roundName = "Gran Final", status = "SCHEDULED"))
                     } else emptyList()
                 } else emptyList()
@@ -542,38 +622,34 @@ object TournamentScheduler {
 
                 if (!hasSemis) {
                     if (standings.size == 3) {
-                        // 3-team Mixed tournament: 1st waits in Final, 2nd vs 3rd play Semifinal
                         val top2 = standings[1].team.id
                         val top3 = standings[2].team.id
-                        if (homeAndAway) {
-                            listOf(
-                                Match(tournamentId = tournamentId, homeTeamId = top3, awayTeamId = top2, roundName = "Semifinal (2º vs 3º) (Ida)", status = "SCHEDULED"),
-                                Match(tournamentId = tournamentId, homeTeamId = top2, awayTeamId = top3, roundName = "Semifinal (2º vs 3º) (Vuelta)", status = "SCHEDULED")
-                            )
-                        } else {
-                            listOf(
-                                Match(tournamentId = tournamentId, homeTeamId = top2, awayTeamId = top3, roundName = "Semifinal (2º vs 3º)", status = "SCHEDULED")
-                            )
-                        }
+                        buildSeriesMatches(
+                            tournamentId = tournamentId,
+                            homeTeamId = top2,
+                            awayTeamId = top3,
+                            baseRoundName = "Semifinal (2º vs 3º)",
+                            twoLegged = semiFinalsTwoLegged
+                        )
                     } else {
                         val top1 = standings.getOrNull(0)?.team?.id ?: return emptyList()
                         val top2 = standings.getOrNull(1)?.team?.id ?: return emptyList()
                         val top3 = standings.getOrNull(2)?.team?.id ?: return emptyList()
                         val top4 = standings.getOrNull(3)?.team?.id ?: return emptyList()
 
-                        if (homeAndAway) {
-                            listOf(
-                                Match(tournamentId = tournamentId, homeTeamId = top4, awayTeamId = top1, roundName = "Semifinal 1 (Ida)", status = "SCHEDULED"),
-                                Match(tournamentId = tournamentId, homeTeamId = top1, awayTeamId = top4, roundName = "Semifinal 1 (Vuelta)", status = "SCHEDULED"),
-                                Match(tournamentId = tournamentId, homeTeamId = top3, awayTeamId = top2, roundName = "Semifinal 2 (Ida)", status = "SCHEDULED"),
-                                Match(tournamentId = tournamentId, homeTeamId = top2, awayTeamId = top3, roundName = "Semifinal 2 (Vuelta)", status = "SCHEDULED")
-                            )
-                        } else {
-                            listOf(
-                                Match(tournamentId = tournamentId, homeTeamId = top1, awayTeamId = top4, roundName = "Semifinal 1 (1º vs 4º)", status = "SCHEDULED"),
-                                Match(tournamentId = tournamentId, homeTeamId = top2, awayTeamId = top3, roundName = "Semifinal 2 (2º vs 3º)", status = "SCHEDULED")
-                            )
-                        }
+                        buildSeriesMatches(
+                            tournamentId = tournamentId,
+                            homeTeamId = top1,
+                            awayTeamId = top4,
+                            baseRoundName = if (semiFinalsTwoLegged) "Semifinal 1" else "Semifinal 1 (1º vs 4º)",
+                            twoLegged = semiFinalsTwoLegged
+                        ) + buildSeriesMatches(
+                            tournamentId = tournamentId,
+                            homeTeamId = top2,
+                            awayTeamId = top3,
+                            baseRoundName = if (semiFinalsTwoLegged) "Semifinal 2" else "Semifinal 2 (2º vs 3º)",
+                            twoLegged = semiFinalsTwoLegged
+                        )
                     }
                 } else {
                     val semiMatches = allMatches.filter { it.roundName.startsWith("Semifinal") }
@@ -581,12 +657,10 @@ object TournamentScheduler {
                     val semi2Matches = semiMatches.filter { it.roundName.contains("Semifinal 2") }
 
                     if (semi1Matches.isEmpty() && semi2Matches.isEmpty() && semiMatches.isNotEmpty()) {
-                        // 3-team Mixed tournament advancing from Semifinal (2º vs 3º) to Gran Final vs 1º
-                        val leaderId = standings.firstOrNull()?.team?.id ?: activeTeams.first().id
+                        val leaderId = standings.firstOrNull()?.team?.id ?: return emptyList()
                         val semiWinner = calculateSeriesWinnerId(semiMatches[0].homeTeamId, semiMatches[0].awayTeamId, semiMatches)
-                        listOf(
-                            Match(tournamentId = tournamentId, homeTeamId = leaderId, awayTeamId = semiWinner, roundName = "Gran Final", status = "SCHEDULED")
-                        )
+                        if (leaderId == semiWinner) emptyList()
+                        else listOf(Match(tournamentId = tournamentId, homeTeamId = leaderId, awayTeamId = semiWinner, roundName = "Gran Final", status = "SCHEDULED"))
                     } else {
                         val finalists = mutableListOf<Long>()
                         if (semi1Matches.isNotEmpty()) {
@@ -596,7 +670,7 @@ object TournamentScheduler {
                             finalists.add(calculateSeriesWinnerId(semi2Matches.first().homeTeamId, semi2Matches.first().awayTeamId, semi2Matches))
                         }
 
-                        if (finalists.size >= 2) {
+                        if (finalists.size >= 2 && finalists[0] != finalists[1]) {
                             listOf(Match(tournamentId = tournamentId, homeTeamId = finalists[0], awayTeamId = finalists[1], roundName = "Gran Final", status = "SCHEDULED"))
                         } else emptyList()
                     }
@@ -604,12 +678,14 @@ object TournamentScheduler {
             }
             else -> emptyList()
         }
+
+        return rawNext.filter { it.homeTeamId != it.awayTeamId }
     }
 
     fun calculateSeriesWinnerId(teamAId: Long, teamBId: Long, seriesMatches: List<Match>): Long {
         val legs = seriesMatches.filter {
             (it.homeTeamId == teamAId && it.awayTeamId == teamBId) ||
-            (it.homeTeamId == teamBId && it.awayTeamId == teamAId)
+                (it.homeTeamId == teamBId && it.awayTeamId == teamAId)
         }
         if (legs.isEmpty()) return teamAId
         if (legs.size == 1) return getMatchWinnerId(legs[0])
@@ -659,7 +735,7 @@ object TournamentScheduler {
         finishedRoundMatches: List<Match>,
         currentRoundName: String
     ): List<Match> {
-        val winners = finishedRoundMatches.map { getMatchWinnerId(it) }
+        val winners = finishedRoundMatches.map { getMatchWinnerId(it) }.distinct()
         if (winners.size < 2) return emptyList()
 
         val nextRoundName = when {
@@ -671,7 +747,7 @@ object TournamentScheduler {
 
         val nextMatches = mutableListOf<Match>()
         for (i in 0 until winners.size step 2) {
-            if (i + 1 < winners.size) {
+            if (i + 1 < winners.size && winners[i] != winners[i + 1]) {
                 nextMatches.add(
                     Match(
                         tournamentId = tournamentId,

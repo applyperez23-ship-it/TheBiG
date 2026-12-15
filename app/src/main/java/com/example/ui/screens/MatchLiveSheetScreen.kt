@@ -119,11 +119,14 @@ fun MatchLiveSheetScreen(
     var showCardDialog by remember { mutableStateOf(false) }
     var showSubDialog by remember { mutableStateOf(false) }
     var showShootoutDialog by remember { mutableStateOf(false) }
+    var pendingMvpAfterShootout by remember { mutableStateOf(false) }
     var showMvpDialog by remember { mutableStateOf(false) }
     var showReopenDialog by remember { mutableStateOf(false) }
     var showKickoffAnimation by remember { mutableStateOf(false) }
     var showForfeitDialog by remember { mutableStateOf(false) }
     var eventToDelete by remember { mutableStateOf<MatchEvent?>(null) }
+    val prefs = remember { context.getSharedPreferences("thebig_prefs", android.content.Context.MODE_PRIVATE) }
+    val devUnlockFinished = prefs.getBoolean("dev_unlock_finished_matches", false)
 
     LaunchedEffect(matchId) {
         app.repository.getMatch(matchId).collect { m ->
@@ -208,8 +211,12 @@ fun MatchLiveSheetScreen(
                     currentMatch.roundName.contains("Cuartos", ignoreCase = true) ||
                     currentMatch.roundName.contains("Octavos", ignoreCase = true) ||
                     currentMatch.roundName.contains("Repechaje", ignoreCase = true)
+                val hasMvpAlready = events.any { it.eventType == "MVP" }
                 if (isKnockout && currentMatch.homeScore == currentMatch.awayScore && currentMatch.homePenalties == null) {
+                    pendingMvpAfterShootout = !hasMvpAlready
                     showShootoutDialog = true
+                } else if (!hasMvpAlready && homeTeam != null && awayTeam != null) {
+                    showMvpDialog = true
                 }
             }
         }
@@ -523,6 +530,13 @@ fun MatchLiveSheetScreen(
                                             matchId,
                                             if (isLiveActiveForMatch) liveTimerState.elapsedSeconds else currentMatch.elapsedSeconds
                                         )
+                                        val hasMvpAlready = events.any { it.eventType == "MVP" }
+                                        if (isKnockoutMatch && currentMatch.homeScore == currentMatch.awayScore && currentMatch.homePenalties == null) {
+                                            pendingMvpAfterShootout = !hasMvpAlready
+                                            showShootoutDialog = true
+                                        } else if (!hasMvpAlready) {
+                                            showMvpDialog = true
+                                        }
                                     },
                                     colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error),
                                     modifier = Modifier.testTag("finish_match_button")
@@ -585,12 +599,22 @@ fun MatchLiveSheetScreen(
                                     color = MaterialTheme.colorScheme.primary
                                 )
                             }
-                            Spacer(modifier = Modifier.height(6.dp))
-                            OutlinedButton(
-                                onClick = { showReopenDialog = true },
-                                modifier = Modifier.testTag("reopen_match_button")
-                            ) {
-                                Text("Reabrir Partido")
+                            if (devUnlockFinished) {
+                                Spacer(modifier = Modifier.height(6.dp))
+                                OutlinedButton(
+                                    onClick = { showReopenDialog = true },
+                                    modifier = Modifier.testTag("reopen_match_button")
+                                ) {
+                                    Text("Reabrir Partido (Dev)")
+                                }
+                            } else {
+                                Spacer(modifier = Modifier.height(4.dp))
+                                Text(
+                                    text = "Edición bloqueada permanentemente al concluir el partido.",
+                                    fontSize = 11.sp,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    textAlign = TextAlign.Center
+                                )
                             }
                         }
                     }
@@ -894,32 +918,11 @@ fun MatchLiveSheetScreen(
                         team = team,
                         player = player,
                         assistPlayer = assistPlayer,
-                        canDelete = currentMatch.status != "FINISHED",
+                        canDelete = currentMatch.status != "FINISHED" || devUnlockFinished,
                         onDelete = { eventToDelete = event }
                     )
                 }
             }
-
-            Spacer(modifier = Modifier.height(8.dp))
-
-            // Team Rosters with Captain Highlighting
-            Text(
-                text = "Alineaciones y Capitanes",
-                fontWeight = FontWeight.Bold,
-                fontSize = 15.sp
-            )
-
-            RosterPreviewCard(
-                team = homeTeam,
-                players = homePlayers,
-                title = "Local: ${homeTeam?.name ?: ""}"
-            )
-
-            RosterPreviewCard(
-                team = awayTeam,
-                players = awayPlayers,
-                title = "Visitante: ${awayTeam?.name ?: ""}"
-            )
         }
     }
 
@@ -1074,10 +1077,24 @@ fun MatchLiveSheetScreen(
             awayTeam = awayTeam,
             initialHome = currentMatch.homePenalties ?: 0,
             initialAway = currentMatch.awayPenalties ?: 0,
-            onDismiss = { showShootoutDialog = false },
+            onDismiss = {
+                showShootoutDialog = false
+                if (pendingMvpAfterShootout) {
+                    pendingMvpAfterShootout = false
+                    if (events.none { it.eventType == "MVP" }) {
+                        showMvpDialog = true
+                    }
+                }
+            },
             onConfirm = { hPen, aPen ->
                 viewModel.recordPenaltyShootoutScore(matchId, hPen, aPen)
                 showShootoutDialog = false
+                if (pendingMvpAfterShootout) {
+                    pendingMvpAfterShootout = false
+                    if (events.none { it.eventType == "MVP" }) {
+                        showMvpDialog = true
+                    }
+                }
             }
         )
     }

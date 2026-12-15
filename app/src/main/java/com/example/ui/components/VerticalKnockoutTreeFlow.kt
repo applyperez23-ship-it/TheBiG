@@ -64,7 +64,8 @@ fun VerticalKnockoutTreeFlow(
     matches: List<Match>,
     teams: List<Team>,
     tournamentName: String = "Torneo",
-    onMatchClick: (Long) -> Unit
+    onMatchClick: (Long) -> Unit,
+    showHeaderShare: Boolean = false
 ) {
     val context = LocalContext.current
     val teamMap = remember(teams) { teams.associateBy { it.id } }
@@ -99,7 +100,7 @@ fun VerticalKnockoutTreeFlow(
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
-        // Compact header + share bracket action (no giant banner)
+        // Compact header (unified share button lives in parent tab)
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -113,23 +114,25 @@ fun VerticalKnockoutTreeFlow(
                 fontSize = 14.sp,
                 color = MaterialTheme.colorScheme.primary
             )
-            IconButton(
-                onClick = {
-                    exportTreeBitmap = GraphicCardGenerator.generateKnockoutTreeBitmap(
-                        tournamentName = tournamentName,
-                        matches = matches,
-                        teams = teams,
-                        context = context
+            if (showHeaderShare) {
+                IconButton(
+                    onClick = {
+                        exportTreeBitmap = GraphicCardGenerator.generateKnockoutTreeBitmap(
+                            tournamentName = tournamentName,
+                            matches = matches,
+                            teams = teams,
+                            context = context
+                        )
+                    },
+                    modifier = Modifier.testTag("export_knockout_tree_button")
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Share,
+                        contentDescription = "Exportar Llaves",
+                        tint = Color(0xFFF59E0B),
+                        modifier = Modifier.size(20.dp)
                     )
-                },
-                modifier = Modifier.testTag("export_knockout_tree_button")
-            ) {
-                Icon(
-                    imageVector = Icons.Default.Share,
-                    contentDescription = "Exportar Llaves",
-                    tint = Color(0xFFF59E0B),
-                    modifier = Modifier.size(20.dp)
-                )
+                }
             }
         }
 

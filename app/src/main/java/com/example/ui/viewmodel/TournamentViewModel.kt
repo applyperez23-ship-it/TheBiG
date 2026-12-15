@@ -147,9 +147,11 @@ class TournamentViewModel(private val repository: TheBiGRepository) : ViewModel(
         edition: String,
         entryFee: Double,
         playersPerTeam: Int = 7,
+        playersOnField: Int = playersPerTeam,
         matchDurationMinutes: Int = 20,
         tournamentType: String = TournamentModes.LEAGUE,
         awardTiming: String = AwardTimingModes.END_OF_LEAGUE,
+        financesEnabled: Boolean = true,
         prizeChampion: Double,
         prizeRunnerUp: Double,
         prizeScorer: Double,
@@ -162,34 +164,43 @@ class TournamentViewModel(private val repository: TheBiGRepository) : ViewModel(
         financialModel: String = "BY_TEAM",
         whatsappGroupUrl: String? = null,
         isHomeAwayEnabled: Boolean = false,
+        regularTwoLegged: Boolean = isHomeAwayEnabled,
+        repechajeTwoLegged: Boolean = false,
+        semiFinalsTwoLegged: Boolean = isHomeAwayEnabled,
         regularRounds: Int = 3
     ): Long {
+        val effectiveFee = if (financesEnabled) entryFee else 0.0
         val t = Tournament(
             name = name.trim(),
             edition = edition.trim(),
-            entryFee = entryFee,
-            playersPerTeam = playersPerTeam,
+            entryFee = effectiveFee,
+            playersPerTeam = playersPerTeam.coerceAtLeast(playersOnField),
+            playersOnField = playersOnField.coerceIn(5, 11),
             matchDurationMinutes = matchDurationMinutes,
             tournamentType = tournamentType,
             awardTiming = awardTiming,
-            prizeChampionEnabled = prizeChampion > 0,
-            prizeChampionAmount = prizeChampion,
-            prizeRunnerUpEnabled = prizeRunnerUp > 0,
-            prizeRunnerUpAmount = prizeRunnerUp,
-            prizeTopScorerEnabled = prizeScorer > 0,
-            prizeTopScorerAmount = prizeScorer,
-            prizeTopAssisterEnabled = prizeAssister > 0,
-            prizeTopAssisterAmount = prizeAssister,
-            prizeBestGkEnabled = prizeBestGk > 0,
-            prizeBestGkAmount = prizeBestGk,
-            prizeMvpEnabled = true,
-            prizeMvpAmount = prizeMvp,
-            yellowCardFine = yellowCardFine,
-            redCardFine = redCardFine,
+            financesEnabled = financesEnabled,
+            prizeChampionEnabled = financesEnabled && prizeChampion > 0,
+            prizeChampionAmount = if (financesEnabled) prizeChampion else 0.0,
+            prizeRunnerUpEnabled = financesEnabled && prizeRunnerUp > 0,
+            prizeRunnerUpAmount = if (financesEnabled) prizeRunnerUp else 0.0,
+            prizeTopScorerEnabled = financesEnabled && prizeScorer > 0,
+            prizeTopScorerAmount = if (financesEnabled) prizeScorer else 0.0,
+            prizeTopAssisterEnabled = financesEnabled && prizeAssister > 0,
+            prizeTopAssisterAmount = if (financesEnabled) prizeAssister else 0.0,
+            prizeBestGkEnabled = financesEnabled && prizeBestGk > 0,
+            prizeBestGkAmount = if (financesEnabled) prizeBestGk else 0.0,
+            prizeMvpEnabled = financesEnabled,
+            prizeMvpAmount = if (financesEnabled) prizeMvp else 0.0,
+            yellowCardFine = if (financesEnabled) yellowCardFine else 0.0,
+            redCardFine = if (financesEnabled) redCardFine else 0.0,
             minMatchesForBestGk = minMatchesGk,
             financialModel = financialModel,
             whatsappGroupUrl = whatsappGroupUrl,
-            isHomeAwayEnabled = isHomeAwayEnabled,
+            isHomeAwayEnabled = regularTwoLegged,
+            regularTwoLegged = regularTwoLegged,
+            repechajeTwoLegged = repechajeTwoLegged,
+            semiFinalsTwoLegged = semiFinalsTwoLegged,
             regularRounds = regularRounds.coerceAtLeast(3)
         )
         return repository.saveTournament(t)
@@ -225,6 +236,12 @@ class TournamentViewModel(private val repository: TheBiGRepository) : ViewModel(
     fun updateTeamFeeStatus(tournamentId: Long, teamId: Long, feePaid: Boolean) {
         viewModelScope.launch {
             repository.updateTournamentTeamFee(tournamentId, teamId, feePaid)
+        }
+    }
+
+    fun setPlayerTournamentPayment(tournamentId: Long, teamId: Long, playerId: Long, feePaid: Boolean) {
+        viewModelScope.launch {
+            repository.setPlayerTournamentPayment(tournamentId, teamId, playerId, feePaid)
         }
     }
 

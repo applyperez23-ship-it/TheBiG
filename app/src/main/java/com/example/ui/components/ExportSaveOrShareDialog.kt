@@ -19,6 +19,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Chat
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.FolderSpecial
@@ -42,14 +43,14 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.util.GraphicCardGenerator
 import com.example.util.TheBiGBackupHelper
-import java.io.File
-import java.io.FileOutputStream
+import com.example.util.WhatsAppShareHelper
 
 @Composable
 fun ExportSaveOrShareDialog(
@@ -60,9 +61,9 @@ fun ExportSaveOrShareDialog(
     onDismiss: () -> Unit
 ) {
     val context = LocalContext.current
-    val storageFolder = remember(context) {
-        TheBiGBackupHelper.getTheBiGStorageDirectory(context)
-    }
+    val prefs = remember { context.getSharedPreferences("thebig_prefs", Context.MODE_PRIVATE) }
+    val whatsappEnabled = prefs.getBoolean("whatsapp_group_enabled", true)
+    val whatsappGroupUrl = prefs.getString("whatsapp_group_url", null)?.takeIf { it.isNotBlank() }
     var savedSuccessPath by remember { mutableStateOf<String?>(null) }
 
     AlertDialog(
@@ -98,7 +99,7 @@ fun ExportSaveOrShareDialog(
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 Text(
-                    text = "Archivo listo para exportar:",
+                    text = "Archivo listo para exportar o guardar:",
                     fontSize = 13.sp,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -123,7 +124,7 @@ fun ExportSaveOrShareDialog(
                             overflow = TextOverflow.Ellipsis
                         )
                         Text(
-                            text = "Carpeta: ${storageFolder.name}/${fileName}",
+                            text = "Carpeta pública: Download/TheBiG/$fileName",
                             fontSize = 11.sp,
                             color = MaterialTheme.colorScheme.primary,
                             maxLines = 2,
@@ -152,7 +153,7 @@ fun ExportSaveOrShareDialog(
                             )
                             Spacer(modifier = Modifier.width(8.dp))
                             Text(
-                                text = "Guardado correctamente en el almacenamiento de TheBiG.",
+                                text = "Guardado en ${savedSuccessPath ?: "Download/TheBiG"}.",
                                 fontSize = 12.sp,
                                 fontWeight = FontWeight.SemiBold,
                                 color = Color(0xFF10B981)
@@ -169,12 +170,12 @@ fun ExportSaveOrShareDialog(
             ) {
                 Button(
                     onClick = {
-                        val savedFile = saveToTheBiGStorage(context, fileName, fileUri, bitmap)
-                        if (savedFile != null) {
-                            savedSuccessPath = savedFile.absolutePath
+                        val savedDisplay = saveToPublicDownloadsTheBiG(context, fileName, fileUri, bitmap)
+                        if (savedDisplay != null) {
+                            savedSuccessPath = savedDisplay
                             Toast.makeText(
                                 context,
-                                "Guardado en ${savedFile.name}",
+                                "Guardado en $savedDisplay",
                                 Toast.LENGTH_SHORT
                             ).show()
                         } else {
@@ -183,7 +184,8 @@ fun ExportSaveOrShareDialog(
                     },
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(48.dp),
+                        .height(48.dp)
+                        .testTag("save_to_downloads_thebig_button"),
                     colors = ButtonDefaults.buttonColors(
                         containerColor = Color(0xFF10B981),
                         contentColor = Color.White
@@ -197,7 +199,7 @@ fun ExportSaveOrShareDialog(
                     )
                     Spacer(modifier = Modifier.width(8.dp))
                     Text(
-                        text = if (savedSuccessPath != null) "Guardado en TheBiG" else "Guardar en carpeta TheBiG",
+                        text = if (savedSuccessPath != null) "Guardado en Download/TheBiG" else "Guardar en Download/TheBiG",
                         fontWeight = FontWeight.Bold,
                         fontSize = 13.sp,
                         maxLines = 1,
@@ -216,7 +218,8 @@ fun ExportSaveOrShareDialog(
                     },
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(48.dp),
+                        .height(48.dp)
+                        .testTag("share_export_sheet_button"),
                     shape = RoundedCornerShape(12.dp)
                 ) {
                     Icon(
@@ -234,6 +237,42 @@ fun ExportSaveOrShareDialog(
                     )
                 }
 
+                if (whatsappEnabled && whatsappGroupUrl != null) {
+                    OutlinedButton(
+                        onClick = {
+                            if (bitmap != null) {
+                                GraphicCardGenerator.shareBitmap(context, bitmap, title)
+                            } else if (fileUri != null) {
+                                TheBiGBackupHelper.shareTbFile(context, fileUri, title)
+                            } else {
+                                WhatsAppShareHelper.openWhatsAppUrl(context, whatsappGroupUrl)
+                            }
+                            onDismiss()
+                        },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(48.dp)
+                            .testTag("export_whatsapp_group_button"),
+                        shape = RoundedCornerShape(12.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Chat,
+                            contentDescription = null,
+                            tint = Color(0xFF10B981),
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text(
+                            text = "Enviar al Grupo WhatsApp",
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 13.sp,
+                            color = Color(0xFF10B981),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+
                 TextButton(
                     onClick = onDismiss,
                     modifier = Modifier.align(Alignment.End)
@@ -246,31 +285,30 @@ fun ExportSaveOrShareDialog(
     )
 }
 
-private fun saveToTheBiGStorage(
+private fun saveToPublicDownloadsTheBiG(
     context: Context,
     fileName: String,
     fileUri: Uri?,
     bitmap: Bitmap?
-): File? {
-    val dir = TheBiGBackupHelper.getTheBiGStorageDirectory(context)
-    val destFile = File(dir, fileName)
-
-    try {
+): String? {
+    return try {
         if (bitmap != null) {
-            FileOutputStream(destFile).use { out ->
+            val pngName = if (fileName.endsWith(".png", ignoreCase = true)) fileName else "$fileName.png"
+            TheBiGBackupHelper.saveFileToPublicDownloadsTheBiG(context, pngName, "image/png") { out ->
                 bitmap.compress(Bitmap.CompressFormat.PNG, 100, out)
             }
-            return destFile
         } else if (fileUri != null) {
-            context.contentResolver.openInputStream(fileUri)?.use { input ->
-                FileOutputStream(destFile).use { output ->
-                    input.copyTo(output)
+            val mime = if (fileName.endsWith(".png", ignoreCase = true)) "image/png" else "application/octet-stream"
+            TheBiGBackupHelper.saveFileToPublicDownloadsTheBiG(context, fileName, mime) { out ->
+                context.contentResolver.openInputStream(fileUri)?.use { input ->
+                    input.copyTo(out)
                 }
             }
-            return destFile
+        } else {
+            null
         }
     } catch (e: Exception) {
         e.printStackTrace()
+        null
     }
-    return null
 }
