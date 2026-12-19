@@ -58,6 +58,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.TheBiGApp
 import com.example.data.local.entity.Tournament
 import com.example.util.DiscoveredTheBiGPeer
@@ -232,11 +233,14 @@ fun WifiSendBackupDialog(
     val context = LocalContext.current
     val transferManager = remember(context) { LocalWifiTransferManager(context) }
     var tournaments by remember { mutableStateOf<List<Tournament>>(emptyList()) }
-    var selectedTournamentId by remember { mutableStateOf<Long?>(null) }
+    var teams by remember { mutableStateOf<List<com.example.data.local.entity.Team>>(emptyList()) }
+    var exportScope by remember { mutableStateOf("FULL") } // FULL, CLUBS, TOURNAMENTS
+    var selectedTournamentIds by remember { mutableStateOf<Set<Long>>(emptySet()) }
+    var selectedTeamIds by remember { mutableStateOf<Set<Long>>(emptySet()) }
     var hostIp by remember { mutableStateOf<String?>(null) }
     var hostPort by remember { mutableIntStateOf(0) }
     var clientsServed by remember { mutableIntStateOf(0) }
-    var statusText by remember { mutableStateOf("Preparando servidor Wi-Fi local...") }
+    var statusText by remember { mutableStateOf("Preparando servidor Wi-Fi / Hotspot...") }
 
     DisposableEffect(Unit) {
         onDispose {
@@ -245,19 +249,27 @@ fun WifiSendBackupDialog(
     }
 
     LaunchedEffect(Unit) {
-        tournaments = withContext(Dispatchers.IO) {
-            TheBiGApp.instance.repository.getAllTournamentsOnce()
+        withContext(Dispatchers.IO) {
+            val repo = TheBiGApp.instance.repository
+            tournaments = repo.getAllTournamentsOnce()
+            teams = repo.getAllTeamsOnce()
         }
     }
 
-    LaunchedEffect(selectedTournamentId, tournaments) {
+    LaunchedEffect(exportScope, selectedTournamentIds, selectedTeamIds, tournaments, teams) {
         statusText = "Empaquetando datos, escudos y fotos..."
         val payloadStr = withContext(Dispatchers.IO) {
             val repo = TheBiGApp.instance.repository
-            if (selectedTournamentId != null) {
-                repo.exportTournamentToJson(selectedTournamentId!!, context, includeImages = true)
-            } else {
-                repo.exportDatabaseToJson(context, includeImages = true)
+            when (exportScope) {
+                "CLUBS" -> {
+                    val ids = if (selectedTeamIds.isEmpty()) teams.map { it.id }.toSet() else selectedTeamIds
+                    repo.exportSelectedClubsToJson(ids, context, includeImages = true)
+                }
+                "TOURNAMENTS" -> {
+                    val ids = if (selectedTournamentIds.isEmpty()) tournaments.map { it.id }.toSet() else selectedTournamentIds
+                    repo.exportSelectedTournamentsToJson(ids, context, includeImages = true)
+                }
+                else -> repo.exportDatabaseToJson(context, includeImages = true)
             }
         }
         val bytes = payloadStr.toByteArray(Charsets.UTF_8)
@@ -267,26 +279,11 @@ fun WifiSendBackupDialog(
             onReady = { ip, port ->
                 hostIp = ip
                 hostPort = port
-                statusText = "Listo en red Wi-Fi / Zona Portátil (${bytes.size / 1024} KB)"
+                statusText = "Listo en Wi-Fi / Hotspot (${bytes.size / 1024} KB)"
             },
-            onClientServed = {
-                clientsServed++
-            },
-            onError = { err ->
-                statusText = err
-            }
+            onClientServed = { clientsServed++ },
+            onError = { err -> statusText = err }
         )
-    }
-
-    val wifiQrBitmap = remember(hostIp, hostPort) {
-        val ip = hostIp
-        if (ip != null && hostPort > 0) {
-            try {
-                TheBiGBackupHelper.generateQrBitmap(LocalWifiTransferManager.buildWifiQrPayload(ip, hostPort), 480)
-            } catch (_: Exception) {
-                null
-            }
-        } else null
     }
 
     AlertDialog(
@@ -295,7 +292,7 @@ fun WifiSendBackupDialog(
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Icon(Icons.Default.Wifi, contentDescription = null, tint = Color(0xFF10B981))
                 Spacer(modifier = Modifier.width(8.dp))
-                Text("Enviar por Wi-Fi Local", fontWeight = FontWeight.Bold, fontSize = 17.sp)
+                Text("Enviar por Wi-Fi / Hotspot", fontWeight = FontWeight.Bold, fontSize = 17.sp)
             }
         },
         text = {
@@ -306,21 +303,56 @@ fun WifiSendBackupDialog(
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
-                if (tournaments.isNotEmpty()) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
-                    ) {
+                Text(
+                    text = "1. Conecta ambos teléfonos al mismo Wi-Fi o Zona Portátil.\n2. Elige qué enviar y abre «Recibir Wi-Fi» en el otro teléfono.",
+                    fontSize = 11.sp,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.fillMaxWidth()
+                )
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    listOf("FULL" to "Todo", "CLUBS" to "Clubes", "TOURNAMENTS" to "Torneos").forEach { (key, lbl) ->
                         FilterChip(
-                            selected = selectedTournamentId == null,
-                            onClick = { selectedTournamentId = null },
-                            label = { Text("Todo (.tb)", fontSize = 11.sp) }
+                            selected = exportScope == key,
+                            onClick = { exportScope = key },
+                            label = { Text(lbl, fontSize = 11.sp) },
+                            modifier = Modifier.weight(1f)
                         )
-                        tournaments.take(2).forEach { t ->
+                    }
+                }
+
+                if (exportScope == "CLUBS" && teams.isNotEmpty()) {
+                    Column(modifier = Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Text("Selecciona clubes (vacío = todos):", fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+                        teams.forEach { tm ->
+                            val checked = selectedTeamIds.contains(tm.id)
                             FilterChip(
-                                selected = selectedTournamentId == t.id,
-                                onClick = { selectedTournamentId = t.id },
-                                label = { Text(t.name.take(10), fontSize = 11.sp) }
+                                selected = checked,
+                                onClick = {
+                                    selectedTeamIds = if (checked) selectedTeamIds - tm.id else selectedTeamIds + tm.id
+                                },
+                                label = { Text(tm.name, fontSize = 11.sp) },
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                        }
+                    }
+                }
+
+                if (exportScope == "TOURNAMENTS" && tournaments.isNotEmpty()) {
+                    Column(modifier = Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Text("Selecciona torneos (incluye sus clubes):", fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+                        tournaments.forEach { tr ->
+                            val checked = selectedTournamentIds.contains(tr.id)
+                            FilterChip(
+                                selected = checked,
+                                onClick = {
+                                    selectedTournamentIds = if (checked) selectedTournamentIds - tr.id else selectedTournamentIds + tr.id
+                                },
+                                label = { Text(tr.name, fontSize = 11.sp) },
+                                modifier = Modifier.fillMaxWidth()
                             )
                         }
                     }
@@ -342,31 +374,15 @@ fun WifiSendBackupDialog(
                         Column(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(10.dp),
+                                .padding(12.dp),
                             horizontalAlignment = Alignment.CenterHorizontally
                         ) {
                             Text("Dirección directa (misma Wi-Fi / Hotspot):", fontSize = 11.sp)
                             Text(
                                 text = "$hostIp:$hostPort",
                                 fontWeight = FontWeight.Black,
-                                fontSize = 16.sp,
+                                fontSize = 18.sp,
                                 color = MaterialTheme.colorScheme.primary
-                            )
-                        }
-                    }
-
-                    wifiQrBitmap?.let { bmp ->
-                        Box(
-                            modifier = Modifier
-                                .size(200.dp)
-                                .background(Color.White, RoundedCornerShape(12.dp))
-                                .padding(8.dp),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Image(
-                                bitmap = bmp.asImageBitmap(),
-                                contentDescription = "QR de emparejamiento Wi-Fi",
-                                modifier = Modifier.fillMaxWidth()
                             )
                         }
                     }
@@ -383,6 +399,167 @@ fun WifiSendBackupDialog(
         },
         confirmButton = {
             Button(onClick = onDismiss) { Text("Finalizar") }
+        }
+    )
+}
+
+@Composable
+fun HotspotLiveSpectatorDialog(
+    onDismiss: () -> Unit
+) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val manager = remember(context) { com.example.util.HotspotLiveSpectatorManager(context) }
+    val discovered by manager.discoveredHosts.collectAsStateWithLifecycle(emptyList())
+    val snapshot by manager.receivedSnapshot.collectAsStateWithLifecycle(null)
+    var manualAddress by remember { mutableStateOf("") }
+    var statusText by remember { mutableStateOf("Buscando partidos en vivo por Hotspot / Wi-Fi...") }
+    var isConnected by remember { mutableStateOf(false) }
+
+    DisposableEffect(Unit) {
+        manager.startDiscovery(onError = { statusText = it })
+        onDispose {
+            manager.release()
+        }
+    }
+
+    fun connect(host: String, port: Int) {
+        statusText = "Conectando a $host:$port..."
+        isConnected = true
+        scope.launch {
+            manager.subscribeToHost(host, port) {
+                isConnected = false
+                statusText = "Conexión finalizada."
+            }
+        }
+    }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Icon(Icons.Default.Wifi, contentDescription = null, tint = Color(0xFF10B981))
+                Spacer(modifier = Modifier.width(8.dp))
+                Text("Partido en Vivo (Hotspot)", fontWeight = FontWeight.Bold, fontSize = 17.sp)
+            }
+        },
+        text = {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                val snap = snapshot
+                if (snap != null && isConnected) {
+                    Card(
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(14.dp),
+                        colors = CardDefaults.cardColors(containerColor = Color(0xFF0F172A))
+                    ) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(14.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Text(
+                                text = "${snap.tournamentName} • ${snap.period}",
+                                fontSize = 11.sp,
+                                color = Color(0xFF38BDF8),
+                                fontWeight = FontWeight.Bold
+                            )
+                            Text(
+                                text = "${snap.clockText}${if (snap.addedTimeSeconds > 0) " +${snap.addedTimeSeconds / 60}'" else ""}",
+                                fontSize = 18.sp,
+                                color = Color(0xFFF59E0B),
+                                fontWeight = FontWeight.Black
+                            )
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceEvenly,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(snap.homeName, color = Color.White, fontWeight = FontWeight.Bold, fontSize = 13.sp, modifier = Modifier.weight(1f), textAlign = TextAlign.Center)
+                                Text("${snap.homeScore} - ${snap.awayScore}", color = Color(0xFF10B981), fontWeight = FontWeight.Black, fontSize = 26.sp)
+                                Text(snap.awayName, color = Color.White, fontWeight = FontWeight.Bold, fontSize = 13.sp, modifier = Modifier.weight(1f), textAlign = TextAlign.Center)
+                            }
+                            if (snap.homePenalties != null && snap.awayPenalties != null) {
+                                Text("Penaltis: ${snap.homePenalties} - ${snap.awayPenalties}", color = Color(0xFFF59E0B), fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                            }
+                        }
+                    }
+
+                    Button(
+                        onClick = {
+                            com.example.util.HotspotLiveSpectatorManager.pinScoreNotification(context, snap)
+                            Toast.makeText(context, "Marcador fijado en notificación", Toast.LENGTH_SHORT).show()
+                        },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(48.dp)
+                            .testTag("pin_spectator_notification_button"),
+                        colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF10B981))
+                    ) {
+                        Text("Fijar marcador en notificación", fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                    }
+
+                    if (snap.events.isNotEmpty()) {
+                        Text("Eventos recientes", fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                        snap.events.asReversed().forEach { ev ->
+                            Text("${ev.minute}' • ${ev.label}", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                    }
+                } else {
+                    Text(statusText, fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    discovered.forEach { peer ->
+                        Card(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable { connect(peer.host, peer.port) },
+                            shape = RoundedCornerShape(12.dp),
+                            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.35f))
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(12.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Icon(Icons.Default.Devices, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                                Spacer(modifier = Modifier.width(8.dp))
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(peer.serviceName, fontWeight = FontWeight.Bold, fontSize = 13.sp)
+                                    Text("${peer.host}:${peer.port}", fontSize = 11.sp)
+                                }
+                                Text("Ver", fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.primary)
+                            }
+                        }
+                    }
+                    OutlinedTextField(
+                        value = manualAddress,
+                        onValueChange = { manualAddress = it },
+                        label = { Text("IP:Puerto del árbitro") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    if (manualAddress.contains(":")) {
+                        Button(
+                            onClick = {
+                                val parts = manualAddress.trim().split(":")
+                                val host = parts.getOrNull(0)?.trim().orEmpty()
+                                val port = parts.getOrNull(1)?.trim()?.toIntOrNull() ?: 0
+                                if (host.isNotBlank() && port > 0) connect(host, port)
+                            },
+                            modifier = Modifier.fillMaxWidth().height(48.dp)
+                        ) {
+                            Text("Conectar")
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            Button(onClick = onDismiss) { Text("Cerrar") }
         }
     )
 }

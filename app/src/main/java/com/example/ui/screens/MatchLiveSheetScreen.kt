@@ -42,6 +42,9 @@ import androidx.compose.material.icons.filled.Star
 import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material.icons.filled.SwapHoriz
 import androidx.compose.material.icons.filled.Warning
+import androidx.compose.material.icons.filled.WifiTethering
+import androidx.compose.material.icons.filled.WifiTetheringOff
+import android.widget.Toast
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -62,6 +65,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -88,6 +92,9 @@ import com.example.data.local.entity.Tournament
 import com.example.ui.components.DeleteConfirmationDialog
 import com.example.ui.components.KickoffAnimationOverlay
 import com.example.ui.viewmodel.MatchViewModel
+import com.example.util.HotspotLiveSpectatorManager
+import com.example.util.LiveSpectatorEvent
+import com.example.util.LiveSpectatorSnapshot
 import com.example.util.TeamCrestView
 import com.example.util.TeamJerseyView
 
@@ -127,6 +134,16 @@ fun MatchLiveSheetScreen(
     var eventToDelete by remember { mutableStateOf<MatchEvent?>(null) }
     val prefs = remember { context.getSharedPreferences("thebig_prefs", android.content.Context.MODE_PRIVATE) }
     val devUnlockFinished = prefs.getBoolean("dev_unlock_finished_matches", false)
+
+    val hotspotManager = remember(context) { HotspotLiveSpectatorManager(context) }
+    var isBroadcastingLive by remember { mutableStateOf(false) }
+    val broadcastHostAddress by hotspotManager.hostAddress.collectAsStateWithLifecycle()
+
+    DisposableEffect(hotspotManager) {
+        onDispose {
+            hotspotManager.release()
+        }
+    }
 
     LaunchedEffect(matchId) {
         app.repository.getMatch(matchId).collect { m ->
@@ -222,6 +239,55 @@ fun MatchLiveSheetScreen(
         }
     }
 
+    val buildSpectatorSnapshot = {
+        val allPlayers = homePlayers + awayPlayers
+        val snapEvents = events.takeLast(12).map { ev ->
+            val pName = allPlayers.firstOrNull { it.id == ev.playerId }?.name.orEmpty()
+            val tName = if (ev.teamId == homeTeam?.id) homeTeam?.shortName ?: "LOC" else awayTeam?.shortName ?: "VIS"
+            val label = if (pName.isNotBlank()) "$pName ($tName)" else tName
+            LiveSpectatorEvent(
+                minute = ev.minute,
+                type = ev.eventType,
+                label = label
+            )
+        }
+        LiveSpectatorSnapshot(
+            matchId = currentMatch.id,
+            tournamentName = tournament?.name ?: "TheBiG",
+            homeName = homeTeam?.name ?: "Local",
+            awayName = awayTeam?.name ?: "Visitante",
+            homeScore = currentMatch.homeScore,
+            awayScore = currentMatch.awayScore,
+            homePenalties = currentMatch.homePenalties,
+            awayPenalties = currentMatch.awayPenalties,
+            period = currentPeriod,
+            clockText = primaryClockString.substringBefore(" /").trim(),
+            addedTimeSeconds = if (isLiveActiveForMatch) liveTimerState.addedTimeSeconds else currentMatch.addedTimeSeconds,
+            status = currentMatch.status,
+            events = snapEvents,
+            updatedAt = System.currentTimeMillis()
+        )
+    }
+
+    LaunchedEffect(
+        isBroadcastingLive,
+        currentMatch.homeScore,
+        currentMatch.awayScore,
+        currentMatch.homePenalties,
+        currentMatch.awayPenalties,
+        currentMatch.status,
+        currentPeriod,
+        primaryClockString,
+        liveTimerState.addedTimeSeconds,
+        events.size,
+        homeTeam?.id,
+        awayTeam?.id
+    ) {
+        if (isBroadcastingLive) {
+            hotspotManager.updateBroadcastSnapshot(buildSpectatorSnapshot())
+        }
+    }
+
     Scaffold(
         topBar = {
             TopAppBar(
@@ -251,6 +317,30 @@ fun MatchLiveSheetScreen(
                 actions = {
                     IconButton(
                         onClick = {
+                            if (isBroadcastingLive) {
+                                hotspotManager.stopBroadcasting()
+                                isBroadcastingLive = false
+                                Toast.makeText(context, "Emisión Hotspot detenida", Toast.LENGTH_SHORT).show()
+                            } else {
+                                isBroadcastingLive = true
+                                hotspotManager.startBroadcasting(buildSpectatorSnapshot()) { err ->
+                                    isBroadcastingLive = false
+                                    android.os.Handler(android.os.Looper.getMainLooper()).post {
+                                        Toast.makeText(context, err, Toast.LENGTH_LONG).show()
+                                    }
+                                }
+                            }
+                        },
+                        modifier = Modifier.testTag("toggle_hotspot_broadcast_button")
+                    ) {
+                        Icon(
+                            imageVector = if (isBroadcastingLive) Icons.Default.WifiTethering else Icons.Default.WifiTetheringOff,
+                            contentDescription = if (isBroadcastingLive) "Detener emisión Hotspot" else "Emitir en vivo por Hotspot",
+                            tint = if (isBroadcastingLive) Color(0xFF10B981) else MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    IconButton(
+                        onClick = {
                             val summary = buildString {
                                 appendLine("Acta Oficial TheBiG")
                                 appendLine("${tournament?.name} • ${currentMatch.roundName}")
@@ -272,7 +362,8 @@ fun MatchLiveSheetScreen(
                                 putExtra(Intent.EXTRA_TEXT, summary)
                             }
                             context.startActivity(Intent.createChooser(shareIntent, "Compartir Acta"))
-                        }
+                        },
+                        modifier = Modifier.testTag("share_match_sheet_button")
                     ) {
                         Icon(Icons.Default.Share, contentDescription = "Compartir Acta")
                     }
@@ -291,6 +382,67 @@ fun MatchLiveSheetScreen(
                 .padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
+            // Active Hotspot Live Broadcast Banner
+            androidx.compose.animation.AnimatedVisibility(visible = isBroadcastingLive) {
+                Surface(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("hotspot_broadcast_banner"),
+                    shape = RoundedCornerShape(12.dp),
+                    color = Color(0xFF10B981).copy(alpha = 0.14f),
+                    border = androidx.compose.foundation.BorderStroke(1.dp, Color(0xFF10B981))
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 12.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
+                            Icon(
+                                Icons.Default.WifiTethering,
+                                contentDescription = null,
+                                tint = Color(0xFF10B981),
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Column {
+                                Text(
+                                    text = "Transmitiendo en vivo por Hotspot / Wi-Fi",
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = Color(0xFF10B981)
+                                )
+                                Text(
+                                    text = if (!broadcastHostAddress.isNullOrBlank()) {
+                                        "Dirección: $broadcastHostAddress"
+                                    } else {
+                                        "Iniciando servidor local..."
+                                    },
+                                    fontSize = 11.sp,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        }
+                        IconButton(
+                            onClick = {
+                                hotspotManager.stopBroadcasting()
+                                isBroadcastingLive = false
+                            },
+                            modifier = Modifier.size(48.dp)
+                        ) {
+                            Icon(
+                                Icons.Default.Close,
+                                contentDescription = "Detener emisión",
+                                modifier = Modifier.size(18.dp),
+                                tint = Color(0xFF10B981)
+                            )
+                        }
+                    }
+                }
+            }
+
             // Visual Period-End Alert Banner
             val periodAlert = if (isLiveActiveForMatch) liveTimerState.periodAlertMessage else null
             androidx.compose.animation.AnimatedVisibility(visible = !periodAlert.isNullOrBlank()) {

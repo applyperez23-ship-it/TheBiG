@@ -59,6 +59,7 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
@@ -88,7 +89,6 @@ import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.TheBiGApp
 import com.example.ui.components.ExportSaveOrShareDialog
-import com.example.ui.components.QrMultiBackupShareDialog
 import com.example.ui.components.TheBiGLogoVector
 import com.example.ui.components.WifiReceiveBackupDialog
 import com.example.ui.components.WifiSendBackupDialog
@@ -134,7 +134,6 @@ fun SettingsScreen(
     var showEditUrlDialog by remember { mutableStateOf(false) }
     var showUpdateCheckDialog by remember { mutableStateOf(false) }
     var isCheckingUpdates by remember { mutableStateOf(false) }
-    var showQrShareDialog by remember { mutableStateOf(false) }
     var showCameraQrScanner by remember { mutableStateOf(false) }
     var showWifiSendDialog by remember { mutableStateOf(false) }
     var showWifiReceiveDialog by remember { mutableStateOf(false) }
@@ -619,32 +618,17 @@ fun SettingsScreen(
                         }
                     }
 
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    Surface(
+                        shape = RoundedCornerShape(10.dp),
+                        color = Color(0xFF0EA5E9).copy(alpha = 0.1f),
+                        modifier = Modifier.fillMaxWidth()
                     ) {
-                        Button(
-                            onClick = { showQrShareDialog = true },
-                            modifier = Modifier.weight(1f),
-                            colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.secondary),
-                            shape = RoundedCornerShape(12.dp)
-                        ) {
-                            Icon(Icons.Default.QrCode, contentDescription = null, modifier = Modifier.size(16.dp))
-                            Spacer(modifier = Modifier.width(6.dp))
-                            Text("Ver QR", fontSize = 12.sp, fontWeight = FontWeight.Bold)
-                        }
-
-                        OutlinedButton(
-                            onClick = {
-                                showCameraQrScanner = true
-                            },
-                            modifier = Modifier.weight(1f),
-                            shape = RoundedCornerShape(12.dp)
-                        ) {
-                            Icon(Icons.Default.QrCode, contentDescription = null, modifier = Modifier.size(16.dp))
-                            Spacer(modifier = Modifier.width(6.dp))
-                            Text("Escanear QR", fontSize = 12.sp, fontWeight = FontWeight.Bold)
-                        }
+                        Text(
+                            text = "Guía rápida Hotspot/Wi-Fi: ambos teléfonos en la misma red Wi-Fi o Zona Portátil. Luego toca «Enviar Wi-Fi» en el emisor (elige Todo, Clubes o Torneos) y «Recibir Wi-Fi» en el receptor.",
+                            fontSize = 11.sp,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(10.dp)
+                        )
                     }
 
                     Row(
@@ -671,6 +655,38 @@ fun SettingsScreen(
                             Spacer(modifier = Modifier.width(6.dp))
                             Text("Recibir Wi-Fi", fontSize = 12.sp, fontWeight = FontWeight.Bold)
                         }
+                    }
+
+                    var cameraGameEnabled by remember {
+                        mutableStateOf(prefs.getBoolean("experimental_camera_game_enabled", false))
+                    }
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(top = 6.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "Juego con Cámara (Experimental)",
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Bold
+                            )
+                            Text(
+                                text = "Muestra amistosos con detección de gol en Partidos (prohibido en torneos oficiales)",
+                                fontSize = 10.sp,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        Switch(
+                            checked = cameraGameEnabled,
+                            onCheckedChange = { enabled ->
+                                cameraGameEnabled = enabled
+                                prefs.edit().putBoolean("experimental_camera_game_enabled", enabled).apply()
+                            },
+                            modifier = Modifier.testTag("camera_game_toggle")
+                        )
                     }
 
                     backupStatus?.let { status ->
@@ -1136,11 +1152,7 @@ fun SettingsScreen(
         )
     }
 
-    if (showQrShareDialog) {
-        QrMultiBackupShareDialog(
-            onDismiss = { showQrShareDialog = false }
-        )
-    }
+    // QrMultiBackupShareDialog intentionally removed per user request (Hotspot/Wi-Fi only)
 
     if (showWifiSendDialog) {
         WifiSendBackupDialog(

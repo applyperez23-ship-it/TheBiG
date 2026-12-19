@@ -8,9 +8,15 @@ import com.example.data.local.entity.Tournament
 import com.example.data.local.entity.TournamentModes
 import com.example.data.local.entity.TournamentPlayerPayment
 import com.example.data.local.entity.TournamentTeamCrossRef
+import com.example.util.BallGoalTracker
+import com.example.util.BitmapAssetCache
+import com.example.util.GoalLineSegment
+import com.example.util.GoalSide
 import com.example.util.LocalWifiTransferManager
+import com.example.util.Point2D
 import com.example.util.TheBiGBackupHelper
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -273,7 +279,11 @@ class TournamentDomainRulesTest {
 
         val ratings = StatsCalculator.calculatePlayerRatings(matches, events, players)
         assertTrue((ratings[1L] ?: 0) > (ratings[2L] ?: 0))
-        assertTrue((ratings[3L] ?: 0) >= 75) // Captain base 70 + 1 match + 5 clean sheet = 76
+        // Damped asymptotic curve starting strictly at 50:
+        // GK played 1 match (+1.5) + clean sheet (+5.0) = 6.5 raw -> ~59
+        assertTrue((ratings[3L] ?: 0) in 55..65)
+        // Red card player: 1.5 - 6.0 = -4.5 -> clamped strictly at 50
+        assertEquals(50, ratings[2L])
     }
 
     @Test
@@ -314,5 +324,156 @@ class TournamentDomainRulesTest {
         )
         assertEquals(100f, updated.values.sum(), 0.05f)
         assertTrue((updated[PrizeCategory.CHAMPION] ?: 0f) >= (updated[PrizeCategory.RUNNER_UP] ?: 0f))
+    }
+
+    @Test
+    fun `zero percent finances never marks team paid and caps manual prize pool`() {
+        val tourney = Tournament(
+            id = 60L,
+            name = "Copa Local",
+            financesEnabled = true,
+            financialModel = "BY_PLAYER",
+            entryFee = 100.0,
+            playersPerTeam = 7,
+            prizeChampionEnabled = true,
+            prizeChampionAmount = 500.0,
+            yellowCardFine = 50.0,
+            redCardFine = 150.0
+        )
+        val crossRefs = listOf(
+            TournamentTeamCrossRef(tournamentId = 60L, teamId = 1L, feePaid = false),
+            TournamentTeamCrossRef(tournamentId = 60L, teamId = 2L, feePaid = false)
+        )
+        val players = listOf(
+            Player(id = 1L, teamId = 1L, name = "Uno", dorsal = 1),
+            Player(id = 2L, teamId = 2L, name = "Dos", dorsal = 2)
+        )
+        val events = listOf(
+            MatchEvent(matchId = 1L, teamId = 1L, playerId = 1L, eventType = "YELLOW_CARD", minute = 10, finePaid = true),
+            MatchEvent(matchId = 1L, teamId = 2L, playerId = 2L, eventType = "RED_CARD", minute = 25, finePaid = false)
+        )
+
+        val summary = PrizeCalculator.calculate(tourney, crossRefs, events, players, emptyList())
+        // BY_PLAYER team fee = 100 * 7 = 700; 2 teams -> 1400 estimated
+        assertEquals(1400.0, summary.estimatedRevenue, 0.01)
+        assertEquals(0.0, summary.actualRevenue, 0.01)
+        assertEquals(0, summary.collectionPercent)
+        assertEquals(0, summary.paidTeamsCount)
+        assertFalse(summary.isPoolReadyForPrizes)
+        summary.teamQuotas.values.forEach { assertFalse(it.feePaid) }
+        assertEquals(50.0, summary.cardFinesCollected, 0.01)
+        assertEquals(150.0, summary.cardFinesPending, 0.01)
+
+        val capped = PrizeCalculator.capManualPrizeDistribution(
+            collectedPool = 400.0,
+            requestedAmounts = mapOf("champion" to 500.0, "runner_up" to 300.0)
+        )
+        assertTrue(capped.values.sum() <= 400.01)
+        assertEquals(250.0, capped["champion"] ?: 0.0, 0.01)
+        assertEquals(150.0, capped["runner_up"] ?: 0.0, 0.01)
+    }
+
+    @Test
+    fun `goalkeeper ranking distinguishes eliminated active and reinforced keepers`() {
+        val teams = listOf(team(1L, "A"), team(2L, "B"), team(3L, "C"))
+        val gks = listOf(
+            Player(id = 11L, teamId = 1L, name = "Portero A", dorsal = 1, isGoalkeeper = true),
+            Player(id = 22L, teamId = 2L, name = "Portero B", dorsal = 1, isGoalkeeper = true),
+            Player(id = 33L, teamId = 3L, name = "Portero C", dorsal = 1, isGoalkeeper = true)
+        )
+        val matches = listOf(
+            Match(id = 1L, tournamentId = 7L, homeTeamId = 1L, awayTeamId = 2L, homeScore = 2, awayScore = 0, roundName = "Cuartos 1", status = "FINISHED"),
+            Match(id = 2L, tournamentId = 7L, homeTeamId = 1L, awayTeamId = 3L, homeScore = 0, awayScore = 1, roundName = "Jornada 1", status = "FINISHED"),
+            Match(id = 3L, tournamentId = 7L, homeTeamId = 2L, awayTeamId = 3L, homeScore = 0, awayScore = 1, roundName = "Jornada 2", status = "FINISHED")
+        )
+
+        val activeOnly = StatsCalculator.getGoalkeeperRankings(
+            matches = matches,
+            players = gks,
+            teams = teams,
+            minMatchesRequired = 2,
+            includeEliminated = false
+        )
+        // Team 3 GK (0.00 GA/PJ) ranks above Team 1 GK (0.50 GA/PJ); eliminated Team 2 GK is excluded
+        assertEquals(listOf(33L, 11L), activeOnly.map { it.player.id })
+
+        val withReinforced = StatsCalculator.getGoalkeeperRankings(
+            matches = matches,
+            players = gks,
+            teams = teams,
+            minMatchesRequired = 2,
+            includeEliminated = false,
+            reinforcedPlayerIds = setOf(22L)
+        )
+        assertTrue(withReinforced.any { it.player.id == 22L && it.isReinforced && !it.isEliminated })
+
+        val includingEliminated = StatsCalculator.getGoalkeeperRankings(
+            matches = matches,
+            players = gks,
+            teams = teams,
+            minMatchesRequired = 2,
+            includeEliminated = true
+        )
+        assertTrue(includingEliminated.last().player.id == 22L)
+        assertTrue(includingEliminated.last().isEliminated)
+    }
+
+    @Test
+    fun `card debtors aggregate pending and paid fines accurately`() {
+        val teams = listOf(team(1L, "A"))
+        val players = listOf(
+            Player(id = 1L, teamId = 1L, name = "Deudor", dorsal = 8),
+            Player(id = 2L, teamId = 1L, name = "AlDia", dorsal = 6)
+        )
+        val events = listOf(
+            MatchEvent(matchId = 1L, teamId = 1L, playerId = 1L, eventType = "YELLOW_CARD", minute = 5, finePaid = false),
+            MatchEvent(matchId = 1L, teamId = 1L, playerId = 1L, eventType = "RED_CARD", minute = 30, finePaid = true),
+            MatchEvent(matchId = 1L, teamId = 1L, playerId = 2L, eventType = "YELLOW_CARD", minute = 18, finePaid = true)
+        )
+
+        val debtors = StatsCalculator.getCardDebtors(events, players, teams, yellowCardFine = 50.0, redCardFine = 150.0)
+        assertEquals(2, debtors.size)
+        assertEquals(1L, debtors[0].player.id)
+        assertEquals(200.0, debtors[0].totalFine, 0.01)
+        assertEquals(150.0, debtors[0].paidFine, 0.01)
+        assertEquals(50.0, debtors[0].pendingFine, 0.01)
+        assertEquals(0.0, debtors[1].pendingFine, 0.01)
+    }
+
+    @Test
+    fun `ball goal tracker handles crossing short occlusion and cooldown`() {
+        val tracker = BallGoalTracker(goalCooldownMs = 3_500L, maxPredictionFrames = 5)
+        tracker.leftGoalLine = GoalLineSegment(Point2D(0.10f, 0.30f), Point2D(0.10f, 0.70f))
+        tracker.rightGoalLine = GoalLineSegment(Point2D(0.90f, 0.30f), Point2D(0.90f, 0.70f))
+
+        // Approach right goal from left to right and cross via 2-frame occlusion prediction
+        assertNull(tracker.update(Point2D(0.70f, 0.50f), 1_000L))
+        assertNull(tracker.update(Point2D(0.82f, 0.50f), 1_100L))
+        // Frame 1 occluded predicts ~0.889 (just before 0.90 line)
+        assertNull(tracker.update(null, 1_200L))
+        // Frame 2 occluded predicts ~0.949 (crosses 0.90 line)
+        val predictedCross = tracker.update(null, 1_250L)
+        assertEquals(GoalSide.RIGHT, predictedCross)
+
+        // Immediate bounce back across line inside cooldown must be ignored
+        assertNull(tracker.update(Point2D(0.95f, 0.50f), 2_000L))
+        assertNull(tracker.update(Point2D(0.80f, 0.50f), 2_100L))
+
+        // After cooldown expires, left goal crossing is detected cleanly
+        assertNull(tracker.update(Point2D(0.18f, 0.50f), 6_000L))
+        assertEquals(GoalSide.LEFT, tracker.update(Point2D(0.04f, 0.50f), 6_100L))
+    }
+
+    @Test
+    fun `sha256 asset hashing produces distinct deterministic keys for different crests`() {
+        val crestA = byteArrayOf(1, 2, 3, 4, 5)
+        val crestB = byteArrayOf(1, 2, 3, 4, 6)
+        val hashA1 = BitmapAssetCache.sha256(crestA)
+        val hashA2 = BitmapAssetCache.sha256(crestA)
+        val hashB = BitmapAssetCache.sha256(crestB)
+
+        assertEquals(hashA1, hashA2)
+        assertNotEquals(hashA1, hashB)
+        assertEquals(64, hashA1.length)
     }
 }

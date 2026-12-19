@@ -45,5 +45,6 @@ data class MatchEvent(
     val eventType: String, // GOAL, OWN_GOAL, PENALTY_GOAL, PENALTY_MISSED, YELLOW_CARD, RED_CARD, SUBSTITUTION
     val minute: Int = 0,
     val extraInfo: String = "",
+    val finePaid: Boolean = false,
     val timestamp: Long = System.currentTimeMillis()
 )

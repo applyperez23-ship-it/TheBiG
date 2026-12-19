@@ -30,6 +30,13 @@ data class Player(
     val matchesPlayed: Int = 0,
     val matchesAsGoalkeeper: Int = 0,
     val goalsConcededAsGk: Int = 0,
+    val pitchX: Float = -1f,
+    val pitchY: Float = -1f,
+    val isStarter: Boolean = true,
+    val cropZoom: Float = 1f,
+    val cropOffsetX: Float = 0f,
+    val cropOffsetY: Float = 0f,
+    val cropRotation: Float = 0f,
     val createdAt: Long = System.currentTimeMillis()
 ) {
     val number: Int get() = dorsal

@@ -71,4 +71,92 @@ object MatchNotificationScheduler {
         val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
         manager.notify(match.id.toInt() + 1000, notification)
     }
+
+    const val EXTRA_TITLE = "thebig_reminder_title"
+    const val EXTRA_HOME = "thebig_reminder_home"
+    const val EXTRA_AWAY = "thebig_reminder_away"
+    const val EXTRA_ROUND = "thebig_reminder_round"
+
+    /**
+     * Schedules a pre-match reminder (default 60 min before kickoff) using Play-Policy safe
+     * `AlarmManager.setAndAllowWhileIdle` (no restricted SCHEDULE_EXACT_ALARM needed).
+     */
+    fun scheduleMatchReminder(
+        context: Context,
+        match: Match,
+        homeTeamName: String,
+        awayTeamName: String,
+        tournamentName: String,
+        minutesBefore: Int = 60
+    ) {
+        val triggerAt = match.scheduledTimestamp - (minutesBefore * 60_000L)
+        if (triggerAt <= System.currentTimeMillis() + 5_000L) return
+
+        createNotificationChannel(context)
+        val alarmManager = context.getSystemService(Context.ALARM_SERVICE) as? android.app.AlarmManager ?: return
+        val intent = Intent(context, MatchReminderReceiver::class.java).apply {
+            putExtra(EXTRA_MATCH_ID, match.id)
+            putExtra(EXTRA_TITLE, tournamentName)
+            putExtra(EXTRA_HOME, homeTeamName)
+            putExtra(EXTRA_AWAY, awayTeamName)
+            putExtra(EXTRA_ROUND, match.roundName)
+        }
+        val pi = PendingIntent.getBroadcast(
+            context,
+            (match.id.toInt() + 5000),
+            intent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+        try {
+            alarmManager.setAndAllowWhileIdle(android.app.AlarmManager.RTC_WAKEUP, triggerAt, pi)
+        } catch (_: Exception) {
+            alarmManager.set(android.app.AlarmManager.RTC_WAKEUP, triggerAt, pi)
+        }
+    }
+
+    fun cancelMatchReminder(context: Context, matchId: Long) {
+        val alarmManager = context.getSystemService(Context.ALARM_SERVICE) as? android.app.AlarmManager ?: return
+        val intent = Intent(context, MatchReminderReceiver::class.java)
+        val pi = PendingIntent.getBroadcast(
+            context,
+            (matchId.toInt() + 5000),
+            intent,
+            PendingIntent.FLAG_NO_CREATE or PendingIntent.FLAG_IMMUTABLE
+        ) ?: return
+        alarmManager.cancel(pi)
+    }
+}
+
+class MatchReminderReceiver : android.content.BroadcastReceiver() {
+    override fun onReceive(context: Context, intent: Intent) {
+        val matchId = intent.getLongExtra(MatchNotificationScheduler.EXTRA_MATCH_ID, -1L)
+        if (matchId <= 0L) return
+        val tournamentName = intent.getStringExtra(MatchNotificationScheduler.EXTRA_TITLE) ?: "Torneo TheBiG"
+        val home = intent.getStringExtra(MatchNotificationScheduler.EXTRA_HOME) ?: "Local"
+        val away = intent.getStringExtra(MatchNotificationScheduler.EXTRA_AWAY) ?: "Visitante"
+        val round = intent.getStringExtra(MatchNotificationScheduler.EXTRA_ROUND) ?: "Partido"
+
+        MatchNotificationScheduler.createNotificationChannel(context)
+        val openIntent = Intent(context, MainActivity::class.java).apply {
+            flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
+            putExtra(MatchNotificationScheduler.EXTRA_MATCH_ID, matchId)
+        }
+        val pendingIntent = PendingIntent.getActivity(
+            context,
+            matchId.toInt(),
+            openIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+        val notif = NotificationCompat.Builder(context, MatchNotificationScheduler.CHANNEL_ID)
+            .setSmallIcon(android.R.drawable.ic_dialog_info)
+            .setContentTitle("Próximo Partido — $tournamentName")
+            .setContentText("$home vs $away • $round")
+            .setStyle(NotificationCompat.BigTextStyle().bigText("$home vs $away ($round) inicia pronto. Toca para abrir el acta en vivo."))
+            .setPriority(NotificationCompat.PRIORITY_HIGH)
+            .setAutoCancel(true)
+            .setContentIntent(pendingIntent)
+            .build()
+        val mgr = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+        mgr.notify(matchId.toInt() + 1000, notif)
+    }
 }

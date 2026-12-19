@@ -43,6 +43,8 @@ data class Match(
     val status: String = "SCHEDULED", // SCHEDULED, LIVE, PAUSED, FINISHED
     val currentPeriod: String = "FIRST_HALF", // FIRST_HALF, HALF_TIME, SECOND_HALF, EXTRA_TIME, PENALTIES
     val elapsedSeconds: Int = 0,
+    val addedTimeSeconds: Int = 0,
+    val isInAddedTime: Boolean = false,
     val mvpPlayerId: Long? = null,
     val scheduledTimestamp: Long = System.currentTimeMillis()
 )

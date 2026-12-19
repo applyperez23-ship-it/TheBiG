@@ -21,37 +21,24 @@ object ImageEnhancer {
     fun enhanceCrestOrPhoto(source: Bitmap): Bitmap {
         val width = source.width
         val height = source.height
-
-        // Step 1: Contrast and Color Vibrancy Adjustment
-        val contrastAdjusted = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
-        val contrastFactor = 1.25f // 25% boost in contrast
+        val size = width * height
+        val contrastFactor = 1.25f
         val brightnessOffset = 5
 
-        val pixels = IntArray(width * height)
-        source.getPixels(pixels, 0, width, 0, 0, width, height)
+        val srcPixels = IntArray(size)
+        source.getPixels(srcPixels, 0, width, 0, 0, width, height)
 
-        for (i in pixels.indices) {
-            val pixel = pixels[i]
+        for (i in 0 until size) {
+            val pixel = srcPixels[i]
             val a = Color.alpha(pixel)
-            if (a == 0) {
-                pixels[i] = pixel
-                continue
-            }
-            var r = Color.red(pixel)
-            var g = Color.green(pixel)
-            var b = Color.blue(pixel)
-
-            // Dynamic Contrast Stretching
-            r = min(255, max(0, ((r - 128) * contrastFactor + 128 + brightnessOffset).toInt()))
-            g = min(255, max(0, ((g - 128) * contrastFactor + 128 + brightnessOffset).toInt()))
-            b = min(255, max(0, ((b - 128) * contrastFactor + 128 + brightnessOffset).toInt()))
-
-            pixels[i] = Color.argb(a, r, g, b)
+            if (a == 0) continue
+            val r = min(255, max(0, ((Color.red(pixel) - 128) * contrastFactor + 128 + brightnessOffset).toInt()))
+            val g = min(255, max(0, ((Color.green(pixel) - 128) * contrastFactor + 128 + brightnessOffset).toInt()))
+            val b = min(255, max(0, ((Color.blue(pixel) - 128) * contrastFactor + 128 + brightnessOffset).toInt()))
+            srcPixels[i] = Color.argb(a, r, g, b)
         }
-        contrastAdjusted.setPixels(pixels, 0, width, 0, 0, width, height)
 
-        // Step 2: 3x3 Sharpening Convolution Filter
-        val output = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
+        val outPixels = srcPixels.copyOf()
         val kernel = floatArrayOf(
             0f, -0.6f, 0f,
             -0.6f, 3.4f, -0.6f,
@@ -59,46 +46,35 @@ object ImageEnhancer {
         )
 
         for (y in 1 until height - 1) {
+            val rowOffset = y * width
             for (x in 1 until width - 1) {
+                val center = srcPixels[rowOffset + x]
+                val centerAlpha = Color.alpha(center)
+                if (centerAlpha < 20) continue
+
                 var sumR = 0f
                 var sumG = 0f
                 var sumB = 0f
-                val centerAlpha = Color.alpha(contrastAdjusted.getPixel(x, y))
-
-                if (centerAlpha < 20) {
-                    output.setPixel(x, y, contrastAdjusted.getPixel(x, y))
-                    continue
-                }
-
                 var kIndex = 0
                 for (ky in -1..1) {
+                    val kRow = (y + ky) * width
                     for (kx in -1..1) {
-                        val px = contrastAdjusted.getPixel(x + kx, y + ky)
+                        val px = srcPixels[kRow + x + kx]
                         val w = kernel[kIndex++]
                         sumR += Color.red(px) * w
                         sumG += Color.green(px) * w
                         sumB += Color.blue(px) * w
                     }
                 }
-
                 val finalR = min(255, max(0, sumR.toInt()))
                 val finalG = min(255, max(0, sumG.toInt()))
                 val finalB = min(255, max(0, sumB.toInt()))
-
-                output.setPixel(x, y, Color.argb(centerAlpha, finalR, finalG, finalB))
+                outPixels[rowOffset + x] = Color.argb(centerAlpha, finalR, finalG, finalB)
             }
         }
 
-        // Copy border edges
-        for (x in 0 until width) {
-            output.setPixel(x, 0, contrastAdjusted.getPixel(x, 0))
-            output.setPixel(x, height - 1, contrastAdjusted.getPixel(x, height - 1))
-        }
-        for (y in 0 until height) {
-            output.setPixel(0, y, contrastAdjusted.getPixel(0, y))
-            output.setPixel(width - 1, y, contrastAdjusted.getPixel(width - 1, y))
-        }
-
+        val output = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
+        output.setPixels(outPixels, 0, width, 0, 0, width, height)
         return output
     }
 

@@ -44,6 +44,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.EmojiEvents
 import androidx.compose.material.icons.filled.Pause
+import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Star
@@ -70,6 +71,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -96,11 +98,13 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.zIndex
 import coil.compose.AsyncImage
 import coil.request.ImageRequest
+import com.example.TheBiGApp
 import com.example.data.local.entity.Player
 import com.example.data.local.entity.Team
 import com.example.ui.components.ExportSaveOrShareDialog
 import com.example.util.TeamCrestView
 import com.example.util.TeamJerseyView
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
@@ -140,6 +144,7 @@ fun TacticalPitchScreen(
     BackHandler { onBack() }
     val context = LocalContext.current
     val density = LocalDensity.current
+    val scope = rememberCoroutineScope()
     val prefs = remember { context.getSharedPreferences("thebig_prefs", Context.MODE_PRIVATE) }
     val powerSavingMode = remember { prefs.getBoolean("power_saving_mode", false) }
 
@@ -732,14 +737,14 @@ fun TacticalPitchScreen(
                                 label = "player_scale"
                             )
 
-                            val baseX = pitchWidthPx * pos.xRatio - cardWPx / 2f
-                            val baseY = pitchHeightPx * pos.yRatio - cardHPx / 2f
+                            val baseX = (if (player.pitchX in 0.02f..0.98f) pitchWidthPx * player.pitchX else pitchWidthPx * pos.xRatio) - cardWPx / 2f
+                            val baseY = (if (player.pitchY in 0.02f..0.98f) pitchHeightPx * player.pitchY else pitchHeightPx * pos.yRatio) - cardHPx / 2f
                             val finalX = (baseX + if (isDragging) dragDeltaPx.x else 0f)
                                 .coerceIn(4f, (pitchWidthPx - cardWPx - 4f).coerceAtLeast(4f))
                             val finalY = (baseY + if (isDragging) dragDeltaPx.y else 0f)
                                 .coerceIn(4f, (pitchHeightPx - cardHPx - 4f).coerceAtLeast(4f))
 
-                            val ratingPct = playerRatings[player.id] ?: (84 + ((player.dorsal * 3) % 15))
+                            val ratingPct = playerRatings[player.id] ?: 50
 
                             PitchPlayerShieldCard(
                                 player = player,
@@ -763,9 +768,35 @@ fun TacticalPitchScreen(
                                             onDragEnd = {
                                                 val dropIdx = hoveredDropIndex
                                                 if (dropIdx != null && dropIdx != index && dropIdx in starters.indices) {
-                                                    val temp = starters[index]
-                                                    starters[index] = starters[dropIdx]
-                                                    starters[dropIdx] = temp
+                                                    val pA = starters[index]
+                                                    val pB = starters[dropIdx]
+                                                    val posA = tacticalPositions.getOrNull(index)
+                                                    val posB = tacticalPositions.getOrNull(dropIdx)
+                                                    starters[index] = pB.copy(
+                                                        pitchX = posA?.xRatio ?: pB.pitchX,
+                                                        pitchY = posA?.yRatio ?: pB.pitchY,
+                                                        isStarter = true
+                                                    )
+                                                    starters[dropIdx] = pA.copy(
+                                                        pitchX = posB?.xRatio ?: pA.pitchX,
+                                                        pitchY = posB?.yRatio ?: pA.pitchY,
+                                                        isStarter = true
+                                                    )
+                                                    val movedA = starters[dropIdx]
+                                                    val movedB = starters[index]
+                                                    scope.launch(Dispatchers.IO) {
+                                                        val repo = TheBiGApp.instance.repository
+                                                        repo.updatePlayerPitchPosition(movedA.id, movedA.pitchX, movedA.pitchY, true)
+                                                        repo.updatePlayerPitchPosition(movedB.id, movedB.pitchX, movedB.pitchY, true)
+                                                    }
+                                                } else if (pitchWidthPx > 0f && pitchHeightPx > 0f && (dragDeltaPx.x != 0f || dragDeltaPx.y != 0f)) {
+                                                    val newX = ((baseX + dragDeltaPx.x + cardWPx / 2f) / pitchWidthPx).coerceIn(0.08f, 0.92f)
+                                                    val newY = ((baseY + dragDeltaPx.y + cardHPx / 2f) / pitchHeightPx).coerceIn(0.08f, 0.92f)
+                                                    val updated = starters[index].copy(pitchX = newX, pitchY = newY, isStarter = true)
+                                                    starters[index] = updated
+                                                    scope.launch(Dispatchers.IO) {
+                                                        TheBiGApp.instance.repository.updatePlayerPitchPosition(updated.id, newX, newY, true)
+                                                    }
                                                 }
                                                 draggingStarterIndex = null
                                                 dragDeltaPx = Offset.Zero
@@ -1069,7 +1100,7 @@ private fun PitchPlayerShieldCard(
     Surface(
         modifier = modifier.clip(FifaShieldShape),
         shape = FifaShieldShape,
-        color = if (isHighlighted) Color(0xFFF59E0B) else Color(0xFF0F172A).copy(alpha = 0.95f),
+        color = if (isHighlighted) Color(0xFFF59E0B) else Color(0xFF0F172A).copy(alpha = 0.96f),
         border = BorderStroke(
             width = if (isHighlighted || isReceiving) 2.2.dp else 1.4.dp,
             color = borderColor
@@ -1079,64 +1110,84 @@ private fun PitchPlayerShieldCard(
         Column(
             modifier = Modifier
                 .fillMaxSize()
-                .padding(start = 4.dp, end = 4.dp, top = 4.dp, bottom = 5.dp),
+                .padding(start = 4.dp, end = 4.dp, top = 3.dp, bottom = 3.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.SpaceBetween
         ) {
+            // Top row: # + % stacked top-left, photo or clean silhouette top-right (per user sketch)
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
+                verticalAlignment = Alignment.Top
             ) {
-                Text(
-                    text = "#${player.dorsal}",
-                    fontSize = 9.sp,
-                    fontWeight = FontWeight.Black,
-                    color = if (isHighlighted) Color.Black else Color(0xFFF59E0B),
-                    maxLines = 1
-                )
+                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                    Text(
+                        text = "#${player.dorsal}",
+                        fontSize = 8.sp,
+                        fontWeight = FontWeight.Black,
+                        color = if (isHighlighted) Color.Black else Color(0xFFF59E0B),
+                        lineHeight = 9.sp,
+                        maxLines = 1
+                    )
+                    Text(
+                        text = "$ratingPct%",
+                        fontSize = 7.sp,
+                        fontWeight = FontWeight.ExtraBold,
+                        color = if (isHighlighted) Color.Black else Color(0xFF10B981),
+                        lineHeight = 8.sp,
+                        maxLines = 1
+                    )
+                }
 
                 if (!player.photoUri.isNullOrBlank()) {
                     AsyncImage(
                         model = ImageRequest.Builder(context)
                             .data(player.photoUri)
-                            .memoryCacheKey(player.photoUri)
-                            .diskCacheKey(player.photoUri)
+                            .memoryCacheKey("player_photo_${player.id}_${player.photoUri}")
+                            .diskCacheKey("player_photo_${player.id}_${player.photoUri}")
                             .crossfade(true)
                             .build(),
                         contentDescription = player.name,
                         contentScale = ContentScale.Crop,
                         modifier = Modifier
-                            .size(23.dp)
-                            .clip(RoundedCornerShape(6.dp))
-                            .border(1.dp, Color(0xFFF59E0B), RoundedCornerShape(6.dp))
+                            .size(21.dp)
+                            .clip(RoundedCornerShape(5.dp))
+                            .border(1.dp, Color(0xFFF59E0B), RoundedCornerShape(5.dp))
                     )
                 } else {
-                    TeamJerseyView(
-                        team = team,
-                        isGoalkeeper = isGoalkeeper,
-                        dorsal = player.dorsal,
-                        size = 22.dp
-                    )
+                    Box(
+                        modifier = Modifier
+                            .size(21.dp)
+                            .clip(RoundedCornerShape(5.dp))
+                            .background(if (isGoalkeeper) Color(0xFF065F46) else Color(0xFF1E293B))
+                            .border(1.dp, Color(0xFFF59E0B).copy(alpha = 0.65f), RoundedCornerShape(5.dp)),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            imageVector = androidx.compose.material.icons.Icons.Default.Person,
+                            contentDescription = "Sin foto",
+                            tint = Color(0xFFE2E8F0),
+                            modifier = Modifier.size(15.dp)
+                        )
+                    }
                 }
             }
 
+            // Center: player name
             Text(
                 text = firstName,
-                fontSize = 9.sp,
+                fontSize = 8.5.sp,
                 fontWeight = FontWeight.Bold,
                 color = if (isHighlighted) Color.Black else Color.White,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
-                lineHeight = 10.sp
+                lineHeight = 9.sp
             )
 
-            Text(
-                text = "$ratingPct%",
-                fontSize = 8.sp,
-                fontWeight = FontWeight.Black,
-                color = if (isHighlighted) Color.Black else Color(0xFFF59E0B),
-                maxLines = 1
+            // Bottom tip: club crest (per user sketch)
+            com.example.util.TeamCrestView(
+                team = team,
+                size = 11.dp
             )
         }
     }

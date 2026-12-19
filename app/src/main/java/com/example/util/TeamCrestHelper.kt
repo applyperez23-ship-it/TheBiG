@@ -57,61 +57,18 @@ object TeamCrestHelper {
     }
 
     fun copyShieldUriToInternal(context: Context, uri: Uri): String? {
-        return try {
-            // Attempt to take persistable read permission if granted
-            try {
-                val flags = android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION
-                context.contentResolver.takePersistableUriPermission(uri, flags)
-            } catch (_: Exception) {
-                // Not all URIs support persistable permissions (e.g. tree/document vs content)
-            }
-
-            val dir = File(context.filesDir, "team_shields").apply { if (!exists()) mkdirs() }
-            val destFile = File(dir, "shield_${java.util.UUID.randomUUID()}.png")
-
-            // Decode sampled bitmap safely to prevent OOM
-            val options = android.graphics.BitmapFactory.Options().apply { inJustDecodeBounds = true }
-            context.contentResolver.openInputStream(uri)?.use { stream ->
-                android.graphics.BitmapFactory.decodeStream(stream, null, options)
-            }
-
-            var inSampleSize = 1
-            val maxDim = 512
-            while (options.outWidth / inSampleSize > maxDim || options.outHeight / inSampleSize > maxDim) {
-                inSampleSize *= 2
-            }
-
-            val decodeOptions = android.graphics.BitmapFactory.Options().apply {
-                this.inSampleSize = inSampleSize
-            }
-
-            val bitmap = context.contentResolver.openInputStream(uri)?.use { stream ->
-                android.graphics.BitmapFactory.decodeStream(stream, null, decodeOptions)
-            }
-
-            if (bitmap != null) {
-                FileOutputStream(destFile).use { out ->
-                    bitmap.compress(android.graphics.Bitmap.CompressFormat.PNG, 95, out)
-                }
-                bitmap.recycle()
-                Uri.fromFile(destFile).toString()
-            } else {
-                // Direct stream copy fallback
-                context.contentResolver.openInputStream(uri)?.use { input ->
-                    FileOutputStream(destFile).use { output ->
-                        input.copyTo(output)
-                    }
-                }
-                Uri.fromFile(destFile).toString()
-            }
-        } catch (e: Exception) {
-            e.printStackTrace()
-            try { uri.toString() } catch (_: Exception) { null }
-        }
+        return BitmapAssetCache.copyUriWithExifToInternal(
+            context = context,
+            uri = uri,
+            subDir = "team_shields",
+            prefix = "shield",
+            maxDimPx = 512
+        )
     }
 
     /**
      * Draws the team shield on an android.graphics.Canvas (used for image export).
+     * Uses BitmapAssetCache keyed strictly by ("team_shield", team.id, fileHash) with defensive copies.
      */
     fun drawTeamShieldOnAndroidCanvas(
         canvas: android.graphics.Canvas,
@@ -123,80 +80,74 @@ object TeamCrestHelper {
     ) {
         val p = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG)
 
-        var loadedCustom: android.graphics.Bitmap? = null
-        if (!team.customShieldUri.isNullOrBlank() && context != null) {
-            try {
-                val uri = Uri.parse(team.customShieldUri)
-                if (uri.scheme == "file" && uri.path != null) {
-                    val f = File(uri.path!!)
-                    if (f.exists()) {
-                        loadedCustom = android.graphics.BitmapFactory.decodeFile(f.absolutePath)
-                    }
-                } else {
-                    context.contentResolver.openInputStream(uri)?.use { stream ->
-                        loadedCustom = android.graphics.BitmapFactory.decodeStream(stream)
-                    }
-                }
-            } catch (e: Exception) {
-                e.printStackTrace()
-            }
-        }
+        val loadedCustom: android.graphics.Bitmap? = if (!team.customShieldUri.isNullOrBlank() && context != null) {
+            val targetPx = (radius * 2.5f).toInt().coerceIn(96, 512)
+            BitmapAssetCache.loadDefensiveCopy(
+                context = context,
+                ownerType = "team_shield",
+                ownerId = team.id,
+                uriString = team.customShieldUri,
+                maxDimPx = targetPx
+            )
+        } else null
 
         if (loadedCustom != null) {
-            val bmp = loadedCustom!!
-            val saveCount = canvas.save()
-            val clipPath = android.graphics.Path().apply {
-                addCircle(cx, cy, radius, android.graphics.Path.Direction.CCW)
+            try {
+                val saveCount = canvas.save()
+                val clipPath = android.graphics.Path().apply {
+                    addCircle(cx, cy, radius, android.graphics.Path.Direction.CCW)
+                }
+                canvas.clipPath(clipPath)
+                val srcRect = android.graphics.Rect(0, 0, loadedCustom.width, loadedCustom.height)
+                val dstRect = android.graphics.RectF(cx - radius, cy - radius, cx + radius, cy + radius)
+                canvas.drawBitmap(loadedCustom, srcRect, dstRect, p)
+                canvas.restoreToCount(saveCount)
+            } finally {
+                if (!loadedCustom.isRecycled) loadedCustom.recycle()
             }
-            canvas.clipPath(clipPath)
-            val srcRect = android.graphics.Rect(0, 0, bmp.width, bmp.height)
-            val dstRect = android.graphics.RectF(cx - radius, cy - radius, cx + radius, cy + radius)
-            canvas.drawBitmap(bmp, srcRect, dstRect, p)
-            canvas.restoreToCount(saveCount)
-            bmp.recycle()
 
             p.style = android.graphics.Paint.Style.STROKE
             p.strokeWidth = radius * 0.12f
-            p.color = try { android.graphics.Color.parseColor(team.borderColorHex) } catch (e: Exception) { android.graphics.Color.WHITE }
+            p.color = try { android.graphics.Color.parseColor(team.borderColorHex) } catch (_: Exception) { android.graphics.Color.WHITE }
             canvas.drawCircle(cx, cy, radius, p)
             return
         }
 
-        // Otherwise draw vector preset on canvas
-        val primary = try { android.graphics.Color.parseColor(team.shieldPrimaryColorHex) } catch (e: Exception) { android.graphics.Color.parseColor("#F59E0B") }
-        val secondary = try { android.graphics.Color.parseColor(team.secondaryColorHex) } catch (e: Exception) { android.graphics.Color.parseColor("#0F172A") }
-        val border = try { android.graphics.Color.parseColor(team.borderColorHex) } catch (e: Exception) { android.graphics.Color.WHITE }
+        // Vector preset fallback matching team.shieldVectorIndex
+        val primary = try { android.graphics.Color.parseColor(team.shieldPrimaryColorHex) } catch (_: Exception) { android.graphics.Color.parseColor("#F59E0B") }
+        val secondary = try { android.graphics.Color.parseColor(team.secondaryColorHex) } catch (_: Exception) { android.graphics.Color.parseColor("#0F172A") }
+        val border = try { android.graphics.Color.parseColor(team.borderColorHex) } catch (_: Exception) { android.graphics.Color.WHITE }
 
-        val path = android.graphics.Path()
-        val w = radius * 2
-        val h = radius * 2
-        val left = cx - radius
-        val top = cy - radius
-        val right = cx + radius
-        val bottom = cy + radius
-
-        path.moveTo(cx, top)
-        path.lineTo(right, top + h * 0.2f)
-        path.lineTo(right, top + h * 0.55f)
-        path.quadTo(right, bottom, cx, bottom + h * 0.1f)
-        path.quadTo(left, bottom, left, top + h * 0.55f)
-        path.lineTo(left, top + h * 0.2f)
-        path.close()
+        val path = buildShieldVectorPath(cx, cy, radius, team.shieldVectorIndex)
 
         p.style = android.graphics.Paint.Style.FILL
         p.color = primary
         canvas.drawPath(path, p)
 
-        // Split
-        val halfPath = android.graphics.Path().apply {
-            moveTo(cx, top)
-            lineTo(right, top + h * 0.2f)
-            lineTo(right, top + h * 0.55f)
-            quadTo(right, bottom, cx, bottom + h * 0.1f)
-            close()
-        }
+        // Split overlay clipped to shield shape
+        val saveCount = canvas.save()
+        canvas.clipPath(path)
         p.color = secondary
-        canvas.drawPath(halfPath, p)
+        when (team.shieldVectorIndex % 10) {
+            2 -> {
+                val band = android.graphics.Path().apply {
+                    moveTo(cx - radius * 1.1f, cy + radius * 0.7f)
+                    lineTo(cx + radius * 0.7f, cy - radius * 1.1f)
+                    lineTo(cx + radius * 1.1f, cy - radius * 0.6f)
+                    lineTo(cx - radius * 0.6f, cy + radius * 1.1f)
+                    close()
+                }
+                canvas.drawPath(band, p)
+            }
+            7 -> {
+                canvas.drawRect(cx - radius * 0.22f, cy - radius * 1.2f, cx + radius * 0.22f, cy + radius * 1.2f, p)
+                canvas.drawRect(cx - radius * 1.2f, cy - radius * 0.22f, cx + radius * 1.2f, cy + radius * 0.22f, p)
+            }
+            else -> {
+                canvas.drawRect(cx, cy - radius * 1.2f, cx + radius * 1.2f, cy + radius * 1.2f, p)
+            }
+        }
+        canvas.restoreToCount(saveCount)
 
         // Stroke border
         p.style = android.graphics.Paint.Style.STROKE
@@ -207,10 +158,74 @@ object TeamCrestHelper {
         // Initials
         p.style = android.graphics.Paint.Style.FILL
         p.color = border
-        p.textSize = radius * 0.7f
+        p.textSize = radius * 0.68f
         p.typeface = android.graphics.Typeface.create(android.graphics.Typeface.DEFAULT, android.graphics.Typeface.BOLD)
         p.textAlign = android.graphics.Paint.Align.CENTER
-        canvas.drawText(team.shortName.take(3).uppercase(), cx, cy + (radius * 0.25f), p)
+        canvas.drawText(team.shortName.take(3).uppercase(), cx, cy + (radius * 0.24f), p)
+    }
+
+    private fun buildShieldVectorPath(
+        cx: Float,
+        cy: Float,
+        radius: Float,
+        presetIndex: Int
+    ): android.graphics.Path {
+        val path = android.graphics.Path()
+        val left = cx - radius
+        val top = cy - radius
+        val right = cx + radius
+        val bottom = cy + radius
+        val h = radius * 2f
+
+        when (presetIndex % 10) {
+            1 -> { // Blasón Angular
+                path.moveTo(cx, top)
+                path.lineTo(right, top + h * 0.18f)
+                path.lineTo(right * 0.96f + left * 0.04f, top + h * 0.65f)
+                path.lineTo(cx, bottom + h * 0.06f)
+                path.lineTo(left * 0.96f + right * 0.04f, top + h * 0.65f)
+                path.lineTo(left, top + h * 0.18f)
+                path.close()
+            }
+            3, 8 -> { // Óvalo / Laurel Clásico
+                path.addOval(android.graphics.RectF(left + radius * 0.08f, top, right - radius * 0.08f, bottom), android.graphics.Path.Direction.CW)
+            }
+            6 -> { // Diamante Hexagonal
+                path.moveTo(cx, top)
+                path.lineTo(right, cy - radius * 0.45f)
+                path.lineTo(right, cy + radius * 0.45f)
+                path.lineTo(cx, bottom)
+                path.lineTo(left, cy + radius * 0.45f)
+                path.lineTo(left, cy - radius * 0.45f)
+                path.close()
+            }
+            5 -> { // Fortaleza Almenada
+                path.moveTo(left, top + h * 0.12f)
+                path.lineTo(left + radius * 0.4f, top + h * 0.12f)
+                path.lineTo(left + radius * 0.4f, top)
+                path.lineTo(cx - radius * 0.2f, top)
+                path.lineTo(cx - radius * 0.2f, top + h * 0.12f)
+                path.lineTo(cx + radius * 0.2f, top + h * 0.12f)
+                path.lineTo(cx + radius * 0.2f, top)
+                path.lineTo(right - radius * 0.4f, top)
+                path.lineTo(right - radius * 0.4f, top + h * 0.12f)
+                path.lineTo(right, top + h * 0.12f)
+                path.lineTo(right, top + h * 0.6f)
+                path.quadTo(right, bottom, cx, bottom + h * 0.05f)
+                path.quadTo(left, bottom, left, top + h * 0.6f)
+                path.close()
+            }
+            else -> { // Escudo Clásico
+                path.moveTo(cx, top)
+                path.lineTo(right, top + h * 0.2f)
+                path.lineTo(right, top + h * 0.55f)
+                path.quadTo(right, bottom, cx, bottom + h * 0.1f)
+                path.quadTo(left, bottom, left, top + h * 0.55f)
+                path.lineTo(left, top + h * 0.2f)
+                path.close()
+            }
+        }
+        return path
     }
 }
 

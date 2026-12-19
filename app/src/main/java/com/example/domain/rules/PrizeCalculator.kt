@@ -31,12 +31,19 @@ data class TournamentFinancialSummary(
     val yellowCardFineTotal: Double = 0.0,
     val redCardFineTotal: Double = 0.0,
     val totalSanctionsPool: Double = 0.0,
+    val cardFinesCollected: Double = 0.0,
+    val cardFinesPending: Double = 0.0,
     val mvpPrizeFundedBySanctions: Double = 0.0,
     val prizes: List<PrizeItem>,
     val totalPrizesAllocated: Double,
     val estimatedNetBalance: Double,
     val actualNetBalance: Double
-)
+) {
+    val collectionPercent: Int
+        get() = if (estimatedRevenue <= 0.0) 0 else ((actualRevenue / estimatedRevenue) * 100.0).toInt().coerceIn(0, 100)
+    val isPoolReadyForPrizes: Boolean
+        get() = actualRevenue > 0.0 && actualRevenue >= totalPrizesAllocated - 0.01
+}
 
 data class PrizeItem(
     val id: String,
@@ -87,7 +94,12 @@ object PrizeCalculator {
             )
         }
 
-        val feePerTeam = tournament.totalTeamFee
+        // Strict quota calculation: BY_PLAYER multiplies entryFee by tournament squad limit (`playersPerTeam`)
+        val feePerTeam = if (tournament.financialModel == "BY_PLAYER") {
+            tournament.entryFee * squadQuota
+        } else {
+            tournament.totalTeamFee
+        }
         val estimatedRev = roundToTen(enrolledCount * feePerTeam)
 
         var paidTeamsCount = 0
@@ -98,29 +110,30 @@ object PrizeCalculator {
             val teamPaidPlayersCount = teamPlayers.count { paymentByPlayer[it.id] == true }
             val effectivePerPlayer = if (tournament.financialModel == "BY_PLAYER") {
                 tournament.entryFee
-            } else if (rCount > 0) {
-                feePerTeam / rCount
             } else {
                 feePerTeam / squadQuota
             }
 
             val teamCollected = if (tournament.financialModel == "BY_PLAYER") {
                 val cappedPaidPlayers = teamPaidPlayersCount.coerceAtMost(squadQuota)
-                if (cr.feePaid && teamPaidPlayersCount == 0 && rCount == 0) {
+                if (teamPaidPlayersCount > 0) {
+                    cappedPaidPlayers * tournament.entryFee
+                } else if (cr.feePaid && rCount == 0) {
                     feePerTeam
                 } else {
-                    cappedPaidPlayers * tournament.entryFee
+                    0.0
                 }
             } else {
                 when {
                     cr.feePaid -> feePerTeam
                     rCount > 0 && teamPaidPlayersCount > 0 ->
-                        (teamPaidPlayersCount.toDouble() / rCount.toDouble()) * feePerTeam
+                        (teamPaidPlayersCount.toDouble() / squadQuota.toDouble()) * feePerTeam
                     else -> 0.0
                 }
             }.coerceIn(0.0, feePerTeam)
 
-            val isFullyPaid = cr.feePaid || (feePerTeam > 0.0 && teamCollected >= feePerTeam - 0.01)
+            // Coherent 0% rule: never mark a team fully paid if collected is 0 and feePerTeam > 0
+            val isFullyPaid = feePerTeam > 0.0 && teamCollected >= feePerTeam - 0.01
             if (isFullyPaid) paidTeamsCount++
             actualRevRaw += teamCollected
 
@@ -140,17 +153,20 @@ object PrizeCalculator {
         val totalRoster = players.count { p -> activeRefs.any { it.teamId == p.teamId } }
         val avgFeePerPlayer = if (tournament.financialModel == "BY_PLAYER") {
             roundToTen(tournament.entryFee)
-        } else if (totalRoster > 0) {
-            roundToTen(estimatedRev / totalRoster)
         } else {
             roundToTen(feePerTeam / squadQuota)
         }
 
-        val yellowCount = events.count { it.eventType == "YELLOW_CARD" }
-        val redCount = events.count { it.eventType == "RED_CARD" }
+        val yellowEvents = events.filter { it.eventType == "YELLOW_CARD" }
+        val redEvents = events.filter { it.eventType == "RED_CARD" }
+        val yellowCount = yellowEvents.size
+        val redCount = redEvents.size
         val yellowFineTotal = roundToTen(yellowCount * tournament.yellowCardFine)
         val redFineTotal = roundToTen(redCount * tournament.redCardFine)
         val sanctionsPoolTotal = roundToTen(yellowFineTotal + redFineTotal)
+        val finesCollected = (yellowEvents.count { it.finePaid } * tournament.yellowCardFine) +
+            (redEvents.count { it.finePaid } * tournament.redCardFine)
+        val finesPending = (sanctionsPoolTotal - finesCollected).coerceAtLeast(0.0)
 
         val mvpPrize = if (tournament.prizeMvpEnabled) {
             if (tournament.prizeMvpAmount > 0) roundToTen(tournament.prizeMvpAmount) else sanctionsPoolTotal
@@ -190,20 +206,20 @@ object PrizeCalculator {
                 name = "Mejor Portero (Valla Menos Vencida)",
                 enabled = tournament.prizeBestGkEnabled,
                 amount = if (tournament.prizeBestGkEnabled) roundToTen(tournament.prizeBestGkAmount) else 0.0,
-                winnerNote = "Regla de Justicia del Portero (mínimo ${tournament.minMatchesForBestGk} partidos en portería)"
+                winnerNote = "Mínimo ${tournament.minMatchesForBestGk} partidos en portería"
             ),
             PrizeItem(
                 id = "mvp",
                 name = "Premio Económico MVP",
                 enabled = tournament.prizeMvpEnabled,
                 amount = mvpPrize,
-                winnerNote = "Financiado por el Pozo de Sanciones acumuladas por Tarjetas Amarillas y Rojas ($${sanctionsPoolTotal.toInt()})"
+                winnerNote = "Financiado por multas de tarjetas ($${sanctionsPoolTotal.toInt()} total / $${finesPending.toInt()} pendiente)"
             )
         )
 
         val totalPrizes = roundToTen(prizeList.sumOf { it.amount })
         val estimatedNet = roundToTen(estimatedRev + sanctionsPoolTotal - totalPrizes)
-        val actualNet = actualRev + sanctionsPoolTotal - totalPrizes
+        val actualNet = actualRev + finesCollected - totalPrizes
 
         return TournamentFinancialSummary(
             entryFee = roundToTen(tournament.entryFee),
@@ -222,12 +238,29 @@ object PrizeCalculator {
             yellowCardFineTotal = yellowFineTotal,
             redCardFineTotal = redFineTotal,
             totalSanctionsPool = sanctionsPoolTotal,
+            cardFinesCollected = finesCollected,
+            cardFinesPending = finesPending,
             mvpPrizeFundedBySanctions = mvpPrize,
             prizes = prizeList,
             totalPrizesAllocated = totalPrizes,
             estimatedNetBalance = estimatedNet,
             actualNetBalance = actualNet
         )
+    }
+
+    /**
+     * Distributes prizes proportionally from the actually collected pool and caps manual overrides
+     * so total allocated prizes never exceed [collectedPool].
+     */
+    fun capManualPrizeDistribution(
+        collectedPool: Double,
+        requestedAmounts: Map<String, Double>
+    ): Map<String, Double> {
+        val pool = collectedPool.coerceAtLeast(0.0)
+        val sum = requestedAmounts.values.sum().coerceAtLeast(0.0)
+        if (sum <= pool || sum == 0.0) return requestedAmounts
+        val scale = pool / sum
+        return requestedAmounts.mapValues { (_, amt) -> roundToTen(amt * scale) }
     }
 
     /**

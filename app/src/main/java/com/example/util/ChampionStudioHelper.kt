@@ -152,6 +152,7 @@ object ChampionStudioHelper {
         val dstRect = Rect(0, 0, targetWidth, targetHeight)
         val imgPaint = Paint(Paint.FILTER_BITMAP_FLAG)
         canvas.drawBitmap(baseBitmap, srcRect, dstRect, imgPaint)
+        baseBitmap.recycle()
 
         // Subtle gradient vignette around bottom for badge contrast
         val vignettePaint = Paint().apply {

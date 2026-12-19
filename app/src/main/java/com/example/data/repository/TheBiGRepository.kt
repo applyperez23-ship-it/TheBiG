@@ -282,6 +282,13 @@ class TheBiGRepository(private val db: TheBiGDatabase) {
         }
         root.put("tournamentPlayerPayments", payArr)
 
+        val rosterEntries = db.tournamentRosterDao().getEntriesForTournamentOnce(tournamentId)
+        val rosterArr = JSONArray()
+        for (r in rosterEntries) {
+            rosterArr.put(tournamentRosterToJson(r))
+        }
+        root.put("tournamentRoster", rosterArr)
+
         val matches = db.matchDao().getMatchesForTournamentOnce(tournamentId)
         val matchesArr = JSONArray()
         for (m in matches) {
@@ -295,6 +302,14 @@ class TheBiGRepository(private val db: TheBiGDatabase) {
             eventsArr.put(matchEventToJson(e))
         }
         root.put("matchEvents", eventsArr)
+        root.put("version", 11)
+        root.put("exportMeta", JSONObject().apply {
+            put("schemaVersion", 11)
+            put("scope", "TOURNAMENT")
+            put("tournamentId", tournamentId)
+            put("exportedAt", System.currentTimeMillis())
+        })
+        root.put("assetManifest", buildAssetManifest(context, teams, players, includeImages))
 
         root.toString(2)
     }
@@ -305,7 +320,7 @@ class TheBiGRepository(private val db: TheBiGDatabase) {
     ): String = withContext(Dispatchers.IO) {
         val root = JSONObject()
         root.put("app", "TheBiG")
-        root.put("version", 10)
+        root.put("version", 11)
         root.put("timestamp", System.currentTimeMillis())
 
         val tList = db.tournamentDao().getAllTournamentsOnce()
@@ -370,6 +385,124 @@ class TheBiGRepository(private val db: TheBiGDatabase) {
         }
         root.put("matchEvents", eventsArr)
 
+        val rosterEntries = db.tournamentRosterDao().getAllEntriesOnce()
+        val rosterArr = JSONArray()
+        for (r in rosterEntries) {
+            rosterArr.put(tournamentRosterToJson(r))
+        }
+        root.put("tournamentRoster", rosterArr)
+
+        root.put("exportMeta", JSONObject().apply {
+            put("schemaVersion", 11)
+            put("scope", "FULL")
+            put("exportedAt", System.currentTimeMillis())
+        })
+        root.put("assetManifest", buildAssetManifest(context, teamList, playerList, includeImages))
+
+        root.toString(2)
+    }
+
+    suspend fun exportSelectedClubsToJson(
+        teamIds: Set<Long>,
+        context: Context = TheBiGApp.instance,
+        includeImages: Boolean = true
+    ): String = withContext(Dispatchers.IO) {
+        val root = JSONObject()
+        root.put("app", "TheBiG")
+        root.put("version", 11)
+        root.put("timestamp", System.currentTimeMillis())
+        root.put("exportMeta", JSONObject().apply {
+            put("schemaVersion", 11)
+            put("scope", "CLUBS")
+            put("exportedAt", System.currentTimeMillis())
+        })
+        val teams = db.teamDao().getAllTeamsOnce().filter { teamIds.contains(it.id) }
+        val teamArr = JSONArray()
+        teams.forEach { teamArr.put(teamToJson(it, context, includeImages)) }
+        root.put("teams", teamArr)
+        val players = if (teams.isNotEmpty()) db.playerDao().getPlayersForTeamsOnce(teams.map { it.id }) else emptyList()
+        val playerArr = JSONArray()
+        players.forEach { playerArr.put(playerToJson(it, context, includeImages)) }
+        root.put("players", playerArr)
+        root.put("assetManifest", buildAssetManifest(context, teams, players, includeImages))
+        root.toString(2)
+    }
+
+    suspend fun exportSelectedTournamentsToJson(
+        tournamentIds: Set<Long>,
+        context: Context = TheBiGApp.instance,
+        includeImages: Boolean = true
+    ): String = withContext(Dispatchers.IO) {
+        val root = JSONObject()
+        root.put("app", "TheBiG")
+        root.put("version", 11)
+        root.put("timestamp", System.currentTimeMillis())
+        root.put("exportMeta", JSONObject().apply {
+            put("schemaVersion", 11)
+            put("scope", "TOURNAMENTS")
+            put("exportedAt", System.currentTimeMillis())
+        })
+        val tournaments = db.tournamentDao().getAllTournamentsOnce().filter { tournamentIds.contains(it.id) }
+        val tArr = JSONArray()
+        tournaments.forEach { tArr.put(tournamentToJson(it)) }
+        root.put("tournaments", tArr)
+
+        val crossRefs = db.tournamentTeamDao().getAllCrossRefsOnce().filter { tournamentIds.contains(it.tournamentId) }
+        val teamIdSet = crossRefs.map { it.teamId }.toSet()
+        val teams = db.teamDao().getAllTeamsOnce().filter { teamIdSet.contains(it.id) }
+        val teamArr = JSONArray()
+        teams.forEach { teamArr.put(teamToJson(it, context, includeImages)) }
+        root.put("teams", teamArr)
+
+        val players = if (teams.isNotEmpty()) db.playerDao().getPlayersForTeamsOnce(teams.map { it.id }) else emptyList()
+        val playerArr = JSONArray()
+        players.forEach { playerArr.put(playerToJson(it, context, includeImages)) }
+        root.put("players", playerArr)
+
+        val crossArr = JSONArray()
+        crossRefs.forEach { cr ->
+            crossArr.put(JSONObject().apply {
+                put("tournamentId", cr.tournamentId)
+                put("teamId", cr.teamId)
+                put("feePaid", cr.feePaid)
+                put("isWithdrawn", cr.isWithdrawn)
+            })
+        }
+        root.put("tournamentTeams", crossArr)
+
+        val payArr = JSONArray()
+        db.tournamentPlayerPaymentDao().getAllPaymentsOnce()
+            .filter { tournamentIds.contains(it.tournamentId) }
+            .forEach { pay ->
+                payArr.put(JSONObject().apply {
+                    put("tournamentId", pay.tournamentId)
+                    put("playerId", pay.playerId)
+                    put("teamId", pay.teamId)
+                    put("feePaid", pay.feePaid)
+                })
+            }
+        root.put("tournamentPlayerPayments", payArr)
+
+        val rosterArr = JSONArray()
+        db.tournamentRosterDao().getAllEntriesOnce()
+            .filter { tournamentIds.contains(it.tournamentId) }
+            .forEach { rosterArr.put(tournamentRosterToJson(it)) }
+        root.put("tournamentRoster", rosterArr)
+
+        val matches = db.matchDao().getAllMatchesOnce().filter { tournamentIds.contains(it.tournamentId) }
+        val matchArr = JSONArray()
+        matches.forEach { matchArr.put(matchToJson(it)) }
+        root.put("matches", matchArr)
+
+        val eventsArr = JSONArray()
+        val matchIds = matches.map { it.id }.toSet()
+        tournaments.flatMap { db.matchEventDao().getAllEventsForTournamentOnce(it.id) }
+            .filter { matchIds.contains(it.matchId) }
+            .distinctBy { it.id }
+            .forEach { eventsArr.put(matchEventToJson(it)) }
+        root.put("matchEvents", eventsArr)
+
+        root.put("assetManifest", buildAssetManifest(context, teams, players, includeImages))
         root.toString(2)
     }
 
@@ -432,8 +565,15 @@ class TheBiGRepository(private val db: TheBiGDatabase) {
                     dorsal = obj.getInt("dorsal"),
                     isGoalkeeper = obj.optBoolean("isGoalkeeper", false),
                     isCaptain = obj.optBoolean("isCaptain", false),
-                    feePaid = false, // Isolated per tournament
-                    photoUri = photoUri
+                    feePaid = false,
+                    photoUri = photoUri,
+                    pitchX = obj.optDouble("pitchX", -1.0).toFloat(),
+                    pitchY = obj.optDouble("pitchY", -1.0).toFloat(),
+                    isStarter = obj.optBoolean("isStarter", true),
+                    cropZoom = obj.optDouble("cropZoom", 1.0).toFloat(),
+                    cropOffsetX = obj.optDouble("cropOffsetX", 0.0).toFloat(),
+                    cropOffsetY = obj.optDouble("cropOffsetY", 0.0).toFloat(),
+                    cropRotation = obj.optDouble("cropRotation", 0.0).toFloat()
                 )
                 db.playerDao().insertPlayer(p)
             }
@@ -482,6 +622,26 @@ class TheBiGRepository(private val db: TheBiGDatabase) {
                 }
             }
 
+            val rosterArr = root.optJSONArray("tournamentRoster")
+            if (rosterArr != null) {
+                val list = mutableListOf<com.example.data.local.entity.TournamentRosterEntry>()
+                for (i in 0 until rosterArr.length()) {
+                    val obj = rosterArr.getJSONObject(i)
+                    list.add(
+                        com.example.data.local.entity.TournamentRosterEntry(
+                            tournamentId = obj.getLong("tournamentId"),
+                            playerId = obj.getLong("playerId"),
+                            originalTeamId = obj.getLong("originalTeamId"),
+                            activeTeamId = obj.getLong("activeTeamId"),
+                            status = obj.optString("status", com.example.data.local.entity.TournamentRosterEntry.STATUS_ACTIVE)
+                        )
+                    )
+                }
+                if (list.isNotEmpty()) {
+                    db.tournamentRosterDao().upsertAll(list)
+                }
+            }
+
             val matchArr = root.optJSONArray("matches")
             if (matchArr != null) {
                 for (i in 0 until matchArr.length()) {
@@ -500,7 +660,12 @@ class TheBiGRepository(private val db: TheBiGDatabase) {
                         awayPenalties = if (obj.has("awayPenalties") && !obj.isNull("awayPenalties")) obj.getInt("awayPenalties") else null,
                         roundName = obj.optString("roundName", "Jornada 1"),
                         status = obj.optString("status", "SCHEDULED"),
-                        elapsedSeconds = obj.optInt("elapsedSeconds", 0)
+                        currentPeriod = obj.optString("currentPeriod", "FIRST_HALF"),
+                        elapsedSeconds = obj.optInt("elapsedSeconds", 0),
+                        addedTimeSeconds = obj.optInt("addedTimeSeconds", 0),
+                        isInAddedTime = obj.optBoolean("isInAddedTime", false),
+                        mvpPlayerId = if (obj.has("mvpPlayerId") && !obj.isNull("mvpPlayerId")) obj.getLong("mvpPlayerId") else null,
+                        scheduledTimestamp = obj.optLong("scheduledTimestamp", System.currentTimeMillis())
                     )
                     db.matchDao().insertMatch(m)
                 }
@@ -520,6 +685,7 @@ class TheBiGRepository(private val db: TheBiGDatabase) {
                             eventType = obj.getString("eventType"),
                             minute = obj.optInt("minute", 0),
                             extraInfo = obj.optString("extraInfo", ""),
+                            finePaid = obj.optBoolean("finePaid", false),
                             timestamp = obj.optLong("timestamp", System.currentTimeMillis())
                         )
                     )
@@ -607,9 +773,12 @@ class TheBiGRepository(private val db: TheBiGDatabase) {
         put("jerseyPattern", team.jerseyPattern)
         put("goalkeeperColorHex", team.goalkeeperColorHex)
         if (includeImages && team.customShieldUri != null) {
-            put("customShieldUri", team.customShieldUri)
-            val b64 = TheBiGBackupHelper.fileOrUriToBase64(context, team.customShieldUri)
-            if (b64 != null) put("customShieldBase64", b64)
+            val bytes = com.example.util.BitmapAssetCache.readBytesForUri(context, team.customShieldUri)
+            if (bytes != null && bytes.isNotEmpty()) {
+                put("customShieldSha256", com.example.util.BitmapAssetCache.sha256(bytes))
+                put("customShieldRelativePath", "crests/shield_team_${team.id}.png")
+                put("customShieldBase64", android.util.Base64.encodeToString(bytes, android.util.Base64.NO_WRAP))
+            }
         }
     }
 
@@ -620,11 +789,72 @@ class TheBiGRepository(private val db: TheBiGDatabase) {
         put("dorsal", p.dorsal)
         put("isGoalkeeper", p.isGoalkeeper)
         put("isCaptain", p.isCaptain)
+        put("pitchX", p.pitchX.toDouble())
+        put("pitchY", p.pitchY.toDouble())
+        put("isStarter", p.isStarter)
+        put("cropZoom", p.cropZoom.toDouble())
+        put("cropOffsetX", p.cropOffsetX.toDouble())
+        put("cropOffsetY", p.cropOffsetY.toDouble())
+        put("cropRotation", p.cropRotation.toDouble())
         if (includeImages && p.photoUri != null) {
-            put("photoUri", p.photoUri)
-            val b64 = TheBiGBackupHelper.fileOrUriToBase64(context, p.photoUri)
-            if (b64 != null) put("photoBase64", b64)
+            val bytes = com.example.util.BitmapAssetCache.readBytesForUri(context, p.photoUri)
+            if (bytes != null && bytes.isNotEmpty()) {
+                put("photoSha256", com.example.util.BitmapAssetCache.sha256(bytes))
+                put("photoRelativePath", "photos/player_${p.id}.png")
+                put("photoBase64", android.util.Base64.encodeToString(bytes, android.util.Base64.NO_WRAP))
+            }
         }
+    }
+
+    private fun tournamentRosterToJson(r: com.example.data.local.entity.TournamentRosterEntry) = JSONObject().apply {
+        put("tournamentId", r.tournamentId)
+        put("playerId", r.playerId)
+        put("originalTeamId", r.originalTeamId)
+        put("activeTeamId", r.activeTeamId)
+        put("status", r.status)
+    }
+
+    private fun buildAssetManifest(
+        context: Context,
+        teams: List<Team>,
+        players: List<Player>,
+        includeImages: Boolean
+    ): JSONArray {
+        val manifest = JSONArray()
+        if (!includeImages) return manifest
+        teams.forEach { t ->
+            if (!t.customShieldUri.isNullOrBlank()) {
+                val bytes = com.example.util.BitmapAssetCache.readBytesForUri(context, t.customShieldUri)
+                if (bytes != null && bytes.isNotEmpty()) {
+                    manifest.put(JSONObject().apply {
+                        put("assetId", "team_shield_${t.id}")
+                        put("ownerType", "TEAM")
+                        put("ownerId", t.id)
+                        put("relativePath", "crests/shield_team_${t.id}.png")
+                        put("mimeType", "image/png")
+                        put("byteSize", bytes.size)
+                        put("sha256", com.example.util.BitmapAssetCache.sha256(bytes))
+                    })
+                }
+            }
+        }
+        players.forEach { p ->
+            if (!p.photoUri.isNullOrBlank()) {
+                val bytes = com.example.util.BitmapAssetCache.readBytesForUri(context, p.photoUri)
+                if (bytes != null && bytes.isNotEmpty()) {
+                    manifest.put(JSONObject().apply {
+                        put("assetId", "player_photo_${p.id}")
+                        put("ownerType", "PLAYER")
+                        put("ownerId", p.id)
+                        put("relativePath", "photos/player_${p.id}.png")
+                        put("mimeType", "image/png")
+                        put("byteSize", bytes.size)
+                        put("sha256", com.example.util.BitmapAssetCache.sha256(bytes))
+                    })
+                }
+            }
+        }
+        return manifest
     }
 
     private fun matchToJson(m: Match) = JSONObject().apply {
@@ -638,7 +868,12 @@ class TheBiGRepository(private val db: TheBiGDatabase) {
         if (m.awayPenalties != null) put("awayPenalties", m.awayPenalties)
         put("roundName", m.roundName)
         put("status", m.status)
+        put("currentPeriod", m.currentPeriod)
         put("elapsedSeconds", m.elapsedSeconds)
+        put("addedTimeSeconds", m.addedTimeSeconds)
+        put("isInAddedTime", m.isInAddedTime)
+        if (m.mvpPlayerId != null) put("mvpPlayerId", m.mvpPlayerId)
+        put("scheduledTimestamp", m.scheduledTimestamp)
     }
 
     private fun matchEventToJson(e: MatchEvent) = JSONObject().apply {
@@ -650,6 +885,108 @@ class TheBiGRepository(private val db: TheBiGDatabase) {
         put("eventType", e.eventType)
         put("minute", e.minute)
         if (e.extraInfo.isNotEmpty()) put("extraInfo", e.extraInfo)
+        put("finePaid", e.finePaid)
         put("timestamp", e.timestamp)
+    }
+
+    // --- Tournament-scoped Roster (isolated from global players.teamId) ---
+    fun getTournamentRosterEntriesFlow(tournamentId: Long) =
+        db.tournamentRosterDao().getEntriesForTournament(tournamentId)
+
+    suspend fun getTournamentRosterEntriesOnce(tournamentId: Long) =
+        db.tournamentRosterDao().getEntriesForTournamentOnce(tournamentId)
+
+    suspend fun loanPlayerInTournament(
+        tournamentId: Long,
+        playerId: Long,
+        originalTeamId: Long,
+        toTeamId: Long
+    ) = withContext(Dispatchers.IO) {
+        db.tournamentRosterDao().upsert(
+            com.example.data.local.entity.TournamentRosterEntry(
+                tournamentId = tournamentId,
+                playerId = playerId,
+                originalTeamId = originalTeamId,
+                activeTeamId = toTeamId,
+                status = com.example.data.local.entity.TournamentRosterEntry.STATUS_LOANED
+            )
+        )
+    }
+
+    suspend fun removePlayerFromTournament(
+        tournamentId: Long,
+        playerId: Long,
+        originalTeamId: Long
+    ) = withContext(Dispatchers.IO) {
+        db.tournamentRosterDao().upsert(
+            com.example.data.local.entity.TournamentRosterEntry(
+                tournamentId = tournamentId,
+                playerId = playerId,
+                originalTeamId = originalTeamId,
+                activeTeamId = originalTeamId,
+                status = com.example.data.local.entity.TournamentRosterEntry.STATUS_REMOVED
+            )
+        )
+    }
+
+    suspend fun restorePlayerInTournament(
+        tournamentId: Long,
+        playerId: Long,
+        originalTeamId: Long
+    ) = withContext(Dispatchers.IO) {
+        db.tournamentRosterDao().upsert(
+            com.example.data.local.entity.TournamentRosterEntry(
+                tournamentId = tournamentId,
+                playerId = playerId,
+                originalTeamId = originalTeamId,
+                activeTeamId = originalTeamId,
+                status = com.example.data.local.entity.TournamentRosterEntry.STATUS_ACTIVE
+            )
+        )
+    }
+
+    suspend fun updatePlayerPitchPosition(
+        playerId: Long,
+        pitchX: Float,
+        pitchY: Float,
+        isStarter: Boolean
+    ) = withContext(Dispatchers.IO) {
+        val current = db.playerDao().getPlayerById(playerId) ?: return@withContext
+        db.playerDao().updatePlayer(
+            current.copy(
+                pitchX = pitchX,
+                pitchY = pitchY,
+                isStarter = isStarter
+            )
+        )
+    }
+
+    suspend fun updatePlayerPhotoAndCrop(
+        playerId: Long,
+        photoUri: String,
+        cropZoom: Float,
+        cropOffsetX: Float,
+        cropOffsetY: Float,
+        cropRotation: Float
+    ) = withContext(Dispatchers.IO) {
+        val current = db.playerDao().getPlayerById(playerId) ?: return@withContext
+        com.example.util.BitmapAssetCache.evictOwner("player_photo", playerId)
+        db.playerDao().updatePlayer(
+            current.copy(
+                photoUri = photoUri,
+                cropZoom = cropZoom,
+                cropOffsetX = cropOffsetX,
+                cropOffsetY = cropOffsetY,
+                cropRotation = cropRotation
+            )
+        )
+    }
+
+    suspend fun setMatchEventFinePaid(eventId: Long, paid: Boolean) = withContext(Dispatchers.IO) {
+        val allTournaments = db.tournamentDao().getAllTournamentsOnce()
+        val target = allTournaments
+            .flatMap { db.matchEventDao().getAllEventsForTournamentOnce(it.id) }
+            .firstOrNull { it.id == eventId } ?: return@withContext
+        db.matchEventDao().insertEvent(target.copy(finePaid = paid))
     }
 }

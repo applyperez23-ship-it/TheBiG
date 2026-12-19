@@ -24,6 +24,8 @@ import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.FilterList
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.SportsSoccer
+import androidx.compose.material.icons.filled.Videocam
+import androidx.compose.material.icons.filled.Wifi
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -88,7 +90,12 @@ fun MatchesScreen(
 
     var showCreateDialog by remember { mutableStateOf(false) }
     var showQuickFriendlyDialog by remember { mutableStateOf(false) }
+    var showHotspotSpectatorDialog by remember { mutableStateOf(false) }
+    var showCameraMatchGame by remember { mutableStateOf(false) }
     var matchToDelete by remember { mutableStateOf<Match?>(null) }
+    val ctx = androidx.compose.ui.platform.LocalContext.current
+    val prefs = remember(ctx) { ctx.getSharedPreferences("thebig_prefs", android.content.Context.MODE_PRIVATE) }
+    val cameraGameEnabled = remember(ctx) { prefs.getBoolean("experimental_camera_game_enabled", false) }
 
     LaunchedEffect(Unit) {
         app.repository.allTournaments.collect { tournaments = it }
@@ -123,6 +130,39 @@ fun MatchesScreen(
                     }
                 },
                 actions = {
+                    if (cameraGameEnabled) {
+                        IconButton(
+                            onClick = { showCameraMatchGame = true },
+                            modifier = Modifier.testTag("camera_game_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Videocam,
+                                contentDescription = "Juego con Cámara (Amistoso)",
+                                tint = Color(0xFFF59E0B)
+                            )
+                        }
+                    }
+                    IconButton(
+                        onClick = { showHotspotSpectatorDialog = true },
+                        modifier = Modifier.testTag("hotspot_spectator_button")
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Icon(
+                                imageVector = Icons.Default.SportsSoccer,
+                                contentDescription = "Ver partido en vivo por Hotspot",
+                                tint = Color(0xFF10B981),
+                                modifier = Modifier.size(22.dp)
+                            )
+                            Icon(
+                                imageVector = Icons.Default.Wifi,
+                                contentDescription = null,
+                                tint = Color(0xFF38BDF8),
+                                modifier = Modifier
+                                    .size(12.dp)
+                                    .align(Alignment.TopEnd)
+                            )
+                        }
+                    }
                     Button(
                         onClick = { showQuickFriendlyDialog = true },
                         colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF10B981)),
@@ -375,6 +415,18 @@ fun MatchesScreen(
                     onMatchClick(newMatchId)
                 }
             }
+        )
+    }
+
+    if (showHotspotSpectatorDialog) {
+        com.example.ui.components.HotspotLiveSpectatorDialog(
+            onDismiss = { showHotspotSpectatorDialog = false }
+        )
+    }
+
+    if (showCameraMatchGame) {
+        CameraMatchGameDialog(
+            onDismiss = { showCameraMatchGame = false }
         )
     }
 }

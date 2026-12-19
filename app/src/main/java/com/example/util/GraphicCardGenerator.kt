@@ -17,10 +17,13 @@ import com.example.data.local.entity.Match
 import com.example.data.local.entity.Player
 import com.example.data.local.entity.Team
 import com.example.data.local.entity.Tournament
+import com.example.domain.rules.CardDebtorStat
 import com.example.domain.rules.ScorerStat
 import com.example.domain.rules.TeamStanding
+import com.example.domain.rules.TournamentScheduler
 import java.io.File
 import java.io.FileOutputStream
+import kotlin.math.max
 import kotlin.math.min
 
 object GraphicCardGenerator {
@@ -31,16 +34,18 @@ object GraphicCardGenerator {
      * Generates a 1080x1080 px Instagram feed card for the Standings Table.
      */
     fun generateStandingsBitmap(tournament: Tournament, standings: List<TeamStanding>, context: Context? = null): Bitmap {
-        val bitmap = Bitmap.createBitmap(CARD_SIZE, CARD_SIZE, Bitmap.Config.ARGB_8888)
+        val headerY = 250f
+        val rowHeight = 66f
+        val requiredHeight = max(CARD_SIZE, (headerY + 120f + standings.size * rowHeight + 90f).toInt())
+        val bitmap = Bitmap.createBitmap(CARD_SIZE, requiredHeight, Bitmap.Config.ARGB_8888)
         val canvas = Canvas(bitmap)
 
         drawInstagramBackground(canvas)
-        drawWatermarkAndBranding(canvas, tournament.name, "TABLA DE POSICIONES • EDICION ${tournament.edition.uppercase()}")
+        drawWatermarkAndBranding(canvas, tournament.name, "TABLA DE POSICIONES • EDICIÓN ${tournament.edition.uppercase()}")
 
         val paint = Paint(Paint.ANTI_ALIAS_FLAG)
 
         // Table Header Bar
-        val headerY = 250f
         paint.color = Color.parseColor("#1E293B")
         paint.style = Paint.Style.FILL
         canvas.drawRoundRect(RectF(60f, headerY, 1020f, headerY + 54f), 12f, 12f, paint)
@@ -59,23 +64,18 @@ object GraphicCardGenerator {
         paint.color = Color.parseColor("#F59E0B")
         canvas.drawText("PTS", 950f, headerY + 36f, paint)
 
-        // Draw Rows (up to 12 teams max for 1080 height)
+        // Draw ALL rows (no truncation)
         var rowY = headerY + 70f
-        val displayStandings = standings.take(10)
-
-        displayStandings.forEachIndexed { index, item ->
-            // Row card background
+        standings.forEachIndexed { index, item ->
             paint.color = if (index % 2 == 0) Color.parseColor("#151D2A") else Color.parseColor("#0F172A")
             paint.style = Paint.Style.FILL
             canvas.drawRoundRect(RectF(60f, rowY, 1020f, rowY + 56f), 8f, 8f, paint)
 
-            // Pos
             paint.color = if (index == 0) Color.parseColor("#F59E0B") else Color.WHITE
             paint.textSize = 26f
             paint.typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
             canvas.drawText("${index + 1}", 90f, rowY + 38f, paint)
 
-            // Team Crest (vector or custom) rendered crisp and centered
             TeamCrestHelper.drawTeamShieldOnAndroidCanvas(
                 canvas = canvas,
                 cx = 190f,
@@ -85,14 +85,12 @@ object GraphicCardGenerator {
                 context = context
             )
 
-            // Team Name
             paint.color = Color.WHITE
             paint.textSize = 25f
             paint.typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
-            val truncatedName = if (item.team.name.length > 18) item.team.name.substring(0, 16) + ".." else item.team.name
+            val truncatedName = if (item.team.name.length > 20) item.team.name.substring(0, 18) + "…" else item.team.name
             canvas.drawText(truncatedName, 220f, rowY + 37f, paint)
 
-            // Stats
             paint.typeface = Typeface.create(Typeface.DEFAULT, Typeface.NORMAL)
             paint.color = Color.parseColor("#CBD5E1")
             paint.textSize = 23f
@@ -102,13 +100,12 @@ object GraphicCardGenerator {
             canvas.drawText("${item.pp}", 815f, rowY + 37f, paint)
             canvas.drawText("${item.dg}", 885f, rowY + 37f, paint)
 
-            // PTS
             paint.typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
             paint.color = Color.parseColor("#F59E0B")
             paint.textSize = 26f
             canvas.drawText("${item.pts}", 955f, rowY + 38f, paint)
 
-            rowY += 66f
+            rowY += rowHeight
         }
 
         drawFooterBrand(canvas)
@@ -124,16 +121,18 @@ object GraphicCardGenerator {
         teams: List<Team>,
         context: Context? = null
     ): Bitmap {
-        val bitmap = Bitmap.createBitmap(CARD_SIZE, CARD_SIZE, Bitmap.Config.ARGB_8888)
+        val rowHeight = 104f
+        val requiredHeight = max(CARD_SIZE, (235f + matches.size * rowHeight + 90f).toInt())
+        val bitmap = Bitmap.createBitmap(CARD_SIZE, requiredHeight, Bitmap.Config.ARGB_8888)
         val canvas = Canvas(bitmap)
         val teamMap = teams.associateBy { it.id }
 
         drawInstagramBackground(canvas)
-        drawWatermarkAndBranding(canvas, tournament.name, "PARTIDOS OFICIALES • AGENDA")
+        drawWatermarkAndBranding(canvas, tournament.name, "PARTIDOS OFICIALES • AGENDA COMPLETA")
 
         val paint = Paint(Paint.ANTI_ALIAS_FLAG)
         var rowY = 235f
-        val displayMatches = matches.take(7)
+        val displayMatches = matches
 
         displayMatches.forEach { match ->
             val home = teamMap[match.homeTeamId]
@@ -215,47 +214,55 @@ object GraphicCardGenerator {
     /**
      * Generates a 1080x1080 px Instagram feed card for the Top Scorers.
      */
-    fun generateScorersBitmap(tournament: Tournament, scorers: List<ScorerStat>): Bitmap {
-        val bitmap = Bitmap.createBitmap(CARD_SIZE, CARD_SIZE, Bitmap.Config.ARGB_8888)
+    fun generateScorersBitmap(tournament: Tournament, scorers: List<ScorerStat>, context: Context? = null): Bitmap {
+        val rowHeight = 90f
+        val requiredHeight = max(CARD_SIZE, (250f + scorers.size * rowHeight + 90f).toInt())
+        val bitmap = Bitmap.createBitmap(CARD_SIZE, requiredHeight, Bitmap.Config.ARGB_8888)
         val canvas = Canvas(bitmap)
 
         drawInstagramBackground(canvas)
-        drawWatermarkAndBranding(canvas, tournament.name, "TABLA DE GOLEADORES")
+        drawWatermarkAndBranding(canvas, tournament.name, "TABLA COMPLETA DE GOLEADORES")
 
         val paint = Paint(Paint.ANTI_ALIAS_FLAG)
         var rowY = 250f
-        val displayScorers = scorers.take(8)
 
-        displayScorers.forEachIndexed { index, stat ->
+        scorers.forEachIndexed { index, stat ->
             paint.color = if (index == 0) Color.parseColor("#1E2A3A") else Color.parseColor("#151D2A")
             paint.style = Paint.Style.FILL
             canvas.drawRoundRect(RectF(80f, rowY, 1000f, rowY + 76f), 14f, 14f, paint)
 
-            // Rank
             paint.color = if (index == 0) Color.parseColor("#F59E0B") else Color.WHITE
-            paint.textSize = 32f
+            paint.textSize = 30f
             paint.typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
-            canvas.drawText("${index + 1}", 110f, rowY + 48f, paint)
+            canvas.drawText("${index + 1}", 105f, rowY + 48f, paint)
 
-            // Player Name + Captain Badge
-            val pName = stat.player.name + if (stat.player.isCaptain) " (C)" else ""
+            TeamCrestHelper.drawTeamShieldOnAndroidCanvas(
+                canvas = canvas,
+                cx = 175f,
+                cy = rowY + 38f,
+                radius = 20f,
+                team = stat.team,
+                context = context
+            )
+
             paint.color = Color.WHITE
-            paint.textSize = 28f
-            canvas.drawText(pName, 170f, rowY + 42f, paint)
+            paint.textSize = 27f
+            paint.typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+            canvas.drawText(stat.player.name, 212f, rowY + 42f, paint)
 
-            // Team Name
             paint.color = Color.parseColor("#94A3B8")
             paint.textSize = 20f
             paint.typeface = Typeface.create(Typeface.DEFAULT, Typeface.NORMAL)
-            canvas.drawText(stat.team?.name ?: "", 170f, rowY + 66f, paint)
+            canvas.drawText(stat.team.name, 212f, rowY + 66f, paint)
 
-            // Goals Badge
             paint.color = Color.parseColor("#F59E0B")
-            paint.textSize = 36f
+            paint.textSize = 34f
             paint.typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
-            canvas.drawText("${stat.goals} G", 900f, rowY + 48f, paint)
+            paint.textAlign = Paint.Align.RIGHT
+            canvas.drawText("${stat.goals} G", 975f, rowY + 48f, paint)
+            paint.textAlign = Paint.Align.LEFT
 
-            rowY += 90f
+            rowY += rowHeight
         }
 
         drawFooterBrand(canvas)
@@ -521,14 +528,27 @@ enum class ChampionDesignMode {
     /**
      * Saves bitmap to app cache and opens native Android Share sheet.
      */
-    fun shareBitmap(context: Context, bitmap: Bitmap, title: String) {
+    fun shareBitmap(
+        context: Context,
+        bitmap: Bitmap,
+        title: String,
+        exportType: String = "card",
+        entityId: String = "0"
+    ) {
+        var defensiveCopy: Bitmap? = null
         try {
-            val cachePath = File(context.cacheDir, "images")
-            cachePath.mkdirs()
-            val file = File(cachePath, "thebig_share_${System.currentTimeMillis()}.png")
-            val stream = FileOutputStream(file)
-            bitmap.compress(Bitmap.CompressFormat.PNG, 100, stream)
-            stream.close()
+            defensiveCopy = bitmap.copy(bitmap.config ?: Bitmap.Config.ARGB_8888, false)
+            val cachePath = File(context.cacheDir, "images").apply { mkdirs() }
+            // Prune stale temp exports older than 24h
+            val cutoff = System.currentTimeMillis() - 86_400_000L
+            cachePath.listFiles()?.filter { it.lastModified() < cutoff }?.forEach { it.delete() }
+
+            val safeType = exportType.replace("[^a-zA-Z0-9_-]".toRegex(), "_")
+            val safeId = entityId.replace("[^a-zA-Z0-9_-]".toRegex(), "_")
+            val file = File(cachePath, "thebig_${safeType}_${safeId}_${System.currentTimeMillis()}.png")
+            FileOutputStream(file).use { stream ->
+                defensiveCopy.compress(Bitmap.CompressFormat.PNG, 100, stream)
+            }
 
             val contentUri = FileProvider.getUriForFile(
                 context,
@@ -546,6 +566,10 @@ enum class ChampionDesignMode {
             context.startActivity(Intent.createChooser(shareIntent, "Compartir Imagen"))
         } catch (e: Exception) {
             e.printStackTrace()
+        } finally {
+            if (defensiveCopy != null && !defensiveCopy.isRecycled) {
+                defensiveCopy.recycle()
+            }
         }
     }
 
@@ -576,36 +600,48 @@ enum class ChampionDesignMode {
         assisters: List<com.example.domain.rules.AssisterStat>,
         goalkeepers: List<com.example.domain.rules.GoalkeeperStat>,
         standings: List<TeamStanding>,
-        context: Context? = null
+        context: Context? = null,
+        cardDebtors: List<CardDebtorStat> = emptyList()
     ): Bitmap {
-        val bitmap = Bitmap.createBitmap(CARD_SIZE, CARD_SIZE, Bitmap.Config.ARGB_8888)
+        val teamGoalsList = standings.sortedByDescending { it.gf }
+        val rowH = 56f
+        val row1MaxItems = max(max(scorers.size, assisters.size), 1)
+        val row2MaxItems = max(max(goalkeepers.size, teamGoalsList.size), 1)
+        val section1H = 74f + row1MaxItems * rowH + 22f
+        val section2H = 74f + row2MaxItems * rowH + 22f
+        val debtorsH = if (cardDebtors.isNotEmpty()) 74f + cardDebtors.size * rowH + 24f else 0f
+        val totalHeight = max(CARD_SIZE, (230f + section1H + 30f + section2H + (if (debtorsH > 0f) 30f + debtorsH else 0f) + 90f).toInt())
+
+        val bitmap = Bitmap.createBitmap(CARD_SIZE, totalHeight, Bitmap.Config.ARGB_8888)
         val canvas = Canvas(bitmap)
 
         drawInstagramBackground(canvas)
-        drawWatermarkAndBranding(canvas, tournament.name, "LÍDERES Y ESTADÍSTICAS DEL TORNEO")
+        drawWatermarkAndBranding(canvas, tournament.name, "LÍDERES COMPLETOS • ${tournament.edition.uppercase()}")
 
         val paint = Paint(Paint.ANTI_ALIAS_FLAG)
 
-        // Calculate MVP automatically: goals * 2.0 + assists * 1.5 + cleanSheets * 2.0
-        val candidateScores = mutableMapOf<Player, Pair<Double, Team?>>()
+        // Key strictly by player.id (Long) to avoid data-class hash collisions across state updates
+        data class MvpCandidate(val player: Player, val team: Team, val score: Double)
+        val candidateScores = mutableMapOf<Long, MvpCandidate>()
         scorers.forEach { s ->
-            val cur = candidateScores[s.player]?.first ?: 0.0
-            candidateScores[s.player] = Pair(cur + s.goals * 2.0, s.team)
+            val prev = candidateScores[s.player.id]?.score ?: 0.0
+            candidateScores[s.player.id] = MvpCandidate(s.player, s.team, prev + s.goals * 2.0)
         }
         assisters.forEach { a ->
-            val cur = candidateScores[a.player]?.first ?: 0.0
-            candidateScores[a.player] = Pair(cur + a.assists * 1.5, a.team)
+            val prev = candidateScores[a.player.id]?.score ?: 0.0
+            candidateScores[a.player.id] = MvpCandidate(a.player, a.team, prev + a.assists * 1.5)
         }
-        val topMvpEntry = candidateScores.maxByOrNull { it.value.first }
-        val mvpPlayer = topMvpEntry?.key
-        val mvpTeam = topMvpEntry?.value?.second
+        goalkeepers.forEach { g ->
+            val prev = candidateScores[g.player.id]?.score ?: 0.0
+            val gkBonus = if (g.coefficient <= 1.0 && g.matchesPlayed >= 2) 3.0 else 1.0
+            candidateScores[g.player.id] = MvpCandidate(g.player, g.team, prev + gkBonus)
+        }
+        val topMvpEntry = candidateScores.values.maxByOrNull { it.score }
 
-        // Corner highlighted MVP Badge
         val mvpBoxRect = RectF(660f, 60f, 1020f, 190f)
         paint.color = Color.parseColor("#1E1B4B")
         paint.style = Paint.Style.FILL
         canvas.drawRoundRect(mvpBoxRect, 16f, 16f, paint)
-
         paint.color = Color.parseColor("#F59E0B")
         paint.style = Paint.Style.STROKE
         paint.strokeWidth = 3f
@@ -615,19 +651,15 @@ enum class ChampionDesignMode {
         paint.textSize = 20f
         paint.typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
         canvas.drawText("★ MVP DEL TORNEO ★", 680f, 96f, paint)
-
         paint.color = Color.WHITE
         paint.textSize = 24f
-        val mvpName = mvpPlayer?.name ?: "En disputa"
-        canvas.drawText(mvpName.take(18), 680f, 134f, paint)
-
+        canvas.drawText((topMvpEntry?.player?.name ?: "En disputa").take(18), 680f, 134f, paint)
         paint.color = Color.parseColor("#94A3B8")
         paint.textSize = 18f
         paint.typeface = Typeface.create(Typeface.DEFAULT, Typeface.NORMAL)
-        canvas.drawText(mvpTeam?.name ?: "", 680f, 166f, paint)
+        canvas.drawText(topMvpEntry?.team?.name ?: "", 680f, 166f, paint)
 
-        // 4 Section Cards helper with mini team crest instead of (SIGLAS)
-        data class LeaderRow(val title: String, val team: Team?, val sub: String, val metric: String)
+        data class LeaderRow(val title: String, val team: Team?, val sub: String, val metric: String, val dimmed: Boolean = false)
 
         fun drawSection(title: String, left: Float, top: Float, right: Float, bottom: Float, items: List<LeaderRow>) {
             paint.color = Color.parseColor("#151D2A")
@@ -635,49 +667,59 @@ enum class ChampionDesignMode {
             canvas.drawRoundRect(RectF(left, top, right, bottom), 16f, 16f, paint)
 
             paint.color = Color.parseColor("#F59E0B")
-            paint.textSize = 23f
+            paint.textSize = 22f
             paint.typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
             canvas.drawText(title, left + 20f, top + 40f, paint)
 
-            var y = top + 84f
-            items.take(3).forEachIndexed { idx, row ->
-                paint.color = if (idx == 0) Color.parseColor("#F59E0B") else Color.parseColor("#94A3B8")
-                paint.textSize = 20f
+            if (items.isEmpty()) {
+                paint.color = Color.parseColor("#64748B")
+                paint.textSize = 18f
+                paint.typeface = Typeface.create(Typeface.DEFAULT, Typeface.NORMAL)
+                canvas.drawText("Sin registros aún", left + 20f, top + 84f, paint)
+                return
+            }
+
+            var y = top + 82f
+            // Full list — ZERO truncation
+            items.forEachIndexed { idx, row ->
+                val textAlpha = if (row.dimmed) 130 else 255
+                paint.color = if (idx == 0 && !row.dimmed) Color.parseColor("#F59E0B") else Color.argb(textAlpha, 148, 163, 184)
+                paint.textSize = 19f
                 paint.typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
                 canvas.drawText("${idx + 1}.", left + 18f, y, paint)
 
                 if (row.team != null) {
                     TeamCrestHelper.drawTeamShieldOnAndroidCanvas(
                         canvas = canvas,
-                        cx = left + 60f,
+                        cx = left + 62f,
                         cy = y - 6f,
-                        radius = 15f,
+                        radius = 14f,
                         team = row.team,
                         context = context
                     )
                 }
 
                 val nameStartX = if (row.team != null) left + 86f else left + 50f
-                paint.color = Color.WHITE
-                paint.textSize = 21f
+                paint.color = Color.argb(textAlpha, 255, 255, 255)
+                paint.textSize = 20f
                 paint.typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
-                canvas.drawText(row.title.take(14), nameStartX, y, paint)
+                canvas.drawText(row.title.take(18), nameStartX, y, paint)
 
                 if (row.sub.isNotBlank()) {
-                    paint.color = Color.parseColor("#94A3B8")
-                    paint.textSize = 14f
+                    paint.color = Color.argb(textAlpha, 148, 163, 184)
+                    paint.textSize = 13f
                     paint.typeface = Typeface.create(Typeface.DEFAULT, Typeface.NORMAL)
-                    canvas.drawText(row.sub.take(16), nameStartX, y + 20f, paint)
+                    canvas.drawText(row.sub.take(22), nameStartX, y + 18f, paint)
                 }
 
-                paint.color = Color.parseColor("#F59E0B")
-                paint.textSize = 21f
+                paint.color = Color.argb(textAlpha, 245, 158, 11)
+                paint.textSize = 19f
                 paint.typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
                 paint.textAlign = Paint.Align.RIGHT
-                canvas.drawText(row.metric, right - 18f, y + 4f, paint)
+                canvas.drawText(row.metric, right - 18f, y + 2f, paint)
                 paint.textAlign = Paint.Align.LEFT
 
-                y += 66f
+                y += rowH
             }
         }
 
@@ -687,34 +729,51 @@ enum class ChampionDesignMode {
         val col2Right = 1020f
 
         val row1Top = 230f
-        val row1Bottom = 580f
+        val row1Bottom = row1Top + section1H
         drawSection(
-            "⚽ GOLEADORES",
+            "⚽ GOLEADORES (${scorers.size})",
             col1Left, row1Top, col1Right, row1Bottom,
             scorers.map { LeaderRow(it.player.name, it.team, it.team.name, "${it.goals} G") }
         )
         drawSection(
-            "🎯 ASISTIDORES",
+            "🎯 ASISTIDORES (${assisters.size})",
             col2Left, row1Top, col2Right, row1Bottom,
             assisters.map { LeaderRow(it.player.name, it.team, it.team.name, "${it.assists} A") }
         )
 
-        val row2Top = 610f
-        val row2Bottom = 960f
+        val row2Top = row1Bottom + 30f
+        val row2Bottom = row2Top + section2H
         drawSection(
-            "🧤 VALLA MENOS VENCIDA",
+            "🧤 PORTEROS (${goalkeepers.size})",
             col1Left, row2Top, col1Right, row2Bottom,
-            goalkeepers.map { LeaderRow(it.player.name, it.team, it.team.name, "${it.goalsConceded} GC") }
+            goalkeepers.map {
+                val tag = when {
+                    it.isReinforced -> "${it.team.name} • Refuerzo"
+                    it.isEliminated -> "${it.team.name} • Eliminado"
+                    else -> it.team.name
+                }
+                LeaderRow(it.player.name, it.team, tag, "${it.goalsConceded} GC", dimmed = it.isEliminated)
+            }
+        )
+        drawSection(
+            "🔥 GOLES POR EQUIPO (${teamGoalsList.size})",
+            col2Left, row2Top, col2Right, row2Bottom,
+            teamGoalsList.map { LeaderRow(it.team.name, it.team, "${it.pj} PJ", "${it.gf} GF") }
         )
 
-        val teamGoals = standings.sortedByDescending { it.gf }.map {
-            LeaderRow(it.team.name, it.team, "${it.pj} PJ", "${it.gf} GF")
+        if (cardDebtors.isNotEmpty()) {
+            val row3Top = row2Bottom + 30f
+            val row3Bottom = row3Top + debtorsH
+            drawSection(
+                "🟨🟥 DEUDORES POR TARJETAS (${cardDebtors.size})",
+                col1Left, row3Top, col2Right, row3Bottom,
+                cardDebtors.map {
+                    val sub = "${it.team.name} • ${it.yellowCards}A / ${it.redCards}R"
+                    val metric = if (it.pendingFine > 0.0) "Debe $${it.pendingFine.toInt()}" else "Saldado"
+                    LeaderRow(it.player.name, it.team, sub, metric, dimmed = it.pendingFine <= 0.0)
+                }
+            )
         }
-        drawSection(
-            "🔥 GOLES POR EQUIPO",
-            col2Left, row2Top, col2Right, row2Bottom,
-            teamGoals
-        )
 
         drawFooterBrand(canvas)
         return bitmap
@@ -817,19 +876,24 @@ enum class ChampionDesignMode {
                 !it.roundName.contains("Repechaje", ignoreCase = true)
         }
 
-        val semi1 = semis.getOrNull(0)
-        val semi2 = semis.getOrNull(1)
+        val semiGroups = semis.groupBy {
+            it.roundName.replace(" - Ida", "", true).replace(" - Vuelta", "", true).trim()
+        }.values.toList()
+        val semi1Group = semiGroups.getOrNull(0).orEmpty()
+        val semi2Group = semiGroups.getOrNull(1).orEmpty()
+        val semi1 = semi1Group.firstOrNull()
+        val semi2 = semi2Group.firstOrNull()
         val finalMatch = grandFinal.firstOrNull()
 
         fun winnerOf(m: Match?): Long? {
-            if (m == null || m.status != "FINISHED") return null
-            return when {
-                m.homeScore > m.awayScore -> m.homeTeamId
-                m.awayScore > m.homeScore -> m.awayTeamId
-                (m.homePenalties ?: 0) > (m.awayPenalties ?: 0) -> m.homeTeamId
-                (m.awayPenalties ?: 0) > (m.homePenalties ?: 0) -> m.awayTeamId
-                else -> null
+            if (m == null) return null
+            val matchingGroup = when {
+                semi1Group.any { it.id == m.id } -> semi1Group
+                semi2Group.any { it.id == m.id } -> semi2Group
+                grandFinal.any { it.id == m.id } -> grandFinal
+                else -> listOf(m)
             }
+            return TournamentScheduler.calculateSeriesWinnerId(m.homeTeamId, m.awayTeamId, matchingGroup)
         }
 
         val linePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
